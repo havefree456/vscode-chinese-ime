@@ -1,0 +1,4 @@
+# 打包產物（請發布到 GitHub Releases）
+*.vsix
+node_modules/
+.vscode-test/

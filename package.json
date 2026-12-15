@@ -1,0 +1,166 @@
+{
+  "name": "chinese-ime",
+  "displayName": "中文輸入法（注音／拼音／倉頡）",
+  "description": "不需要系統中文輸入法，直接在 VSCode 編輯器內輸入繁體中文。支援注音（大千鍵盤，整句選字）、拼音、倉頡。詞庫內建、完全離線。",
+  "version": "1.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/havefree456/vscode-chinese-ime.git"
+  },
+  "bugs": {
+    "url": "https://github.com/havefree456/vscode-chinese-ime/issues"
+  },
+  "homepage": "https://github.com/havefree456/vscode-chinese-ime#readme",
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "chinese",
+    "ime",
+    "input method",
+    "bopomofo",
+    "zhuyin",
+    "pinyin",
+    "cangjie",
+    "注音",
+    "拼音",
+    "倉頡",
+    "輸入法"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:chineseIme.toggle",
+    "onCommand:chineseIme.enable",
+    "onCommand:chineseIme.selectScheme",
+    "onCommand:chineseIme.useZhuyin",
+    "onCommand:chineseIme.usePinyin",
+    "onCommand:chineseIme.useCangjie",
+    "onCommand:chineseIme.cycle"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "chineseIme.toggle", "title": "切換中／英文輸入", "category": "中文輸入法" },
+      { "command": "chineseIme.selectScheme", "title": "選擇輸入法", "category": "中文輸入法" },
+      { "command": "chineseIme.useZhuyin", "title": "使用注音", "category": "中文輸入法" },
+      { "command": "chineseIme.usePinyin", "title": "使用拼音", "category": "中文輸入法" },
+      { "command": "chineseIme.useCangjie", "title": "使用倉頡", "category": "中文輸入法" },
+      { "command": "chineseIme.cycle", "title": "依序切換輸入法（注音 → 拼音 → 倉頡 → 英）", "category": "中文輸入法" },
+      { "command": "chineseIme.enable", "title": "開啟中文輸入", "category": "中文輸入法" },
+      { "command": "chineseIme.disable", "title": "關閉中文輸入（英文）", "category": "中文輸入法" },
+      { "command": "chineseIme.clearLearning", "title": "清除選字學習記錄", "category": "中文輸入法" }
+    ],
+    "keybindings": [
+      { "command": "chineseIme.cycle", "key": "shift+space", "when": "editorTextFocus" },
+
+      { "command": "chineseIme.key", "args": "Backspace", "key": "backspace", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Delete", "key": "delete", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Enter", "key": "enter", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Escape", "key": "escape", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Left", "key": "left", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Right", "key": "right", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Up", "key": "up", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Down", "key": "down", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "Home", "key": "home", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "End", "key": "end", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "PageUp", "key": "pageup", "when": "editorTextFocus && chineseIme.composing" },
+      { "command": "chineseIme.key", "args": "PageDown", "key": "pagedown", "when": "editorTextFocus && chineseIme.composing" },
+
+      { "command": "chineseIme.typeRaw", "args": "0", "key": "numpad0", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "1", "key": "numpad1", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "2", "key": "numpad2", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "3", "key": "numpad3", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "4", "key": "numpad4", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "5", "key": "numpad5", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "6", "key": "numpad6", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "7", "key": "numpad7", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "8", "key": "numpad8", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "9", "key": "numpad9", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": ".", "key": "numpad_decimal", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "+", "key": "numpad_add", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "-", "key": "numpad_subtract", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "*", "key": "numpad_multiply", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "/", "key": "numpad_divide", "when": "editorTextFocus && chineseIme.active" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "chineseIme.enable", "when": "!chineseIme.active" },
+        { "command": "chineseIme.disable", "when": "chineseIme.active" }
+      ]
+    },
+    "configuration": {
+      "title": "中文輸入法",
+      "properties": {
+        "chineseIme.cycleOrder": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["zhuyin", "pinyin", "cangjie", "off"],
+            "enumDescriptions": ["中（注音）", "中（拼音）", "中（倉頡）", "英（關閉中文輸入）"]
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "default": ["zhuyin", "pinyin", "cangjie", "off"],
+          "description": "按 Shift+Space 時依序切換的輸入法，off 代表英文。例如只想在注音與英文間切換，可設為 [\"zhuyin\", \"off\"]。"
+        },
+        "chineseIme.defaultScheme": {
+          "type": "string",
+          "enum": ["zhuyin", "pinyin", "cangjie"],
+          "enumDescriptions": ["注音（大千鍵盤）", "拼音", "倉頡"],
+          "default": "zhuyin",
+          "description": "「切換中／英文輸入」指令與啟動時自動開啟所使用的輸入法（之後會記住最後一次使用的輸入法）。"
+        },
+        "chineseIme.enableOnStartup": {
+          "type": "boolean",
+          "default": false,
+          "description": "啟動 VSCode 時自動開啟中文輸入。"
+        },
+        "chineseIme.fullWidthPunctuation": {
+          "type": "boolean",
+          "default": true,
+          "description": "中文模式下將標點符號轉為全形（，。？！「」等）。"
+        },
+        "chineseIme.candidatesPerPage": {
+          "type": "integer",
+          "default": 9,
+          "minimum": 3,
+          "maximum": 9,
+          "description": "每頁顯示的候選字數量。"
+        },
+        "chineseIme.candidateDisplay": {
+          "type": "string",
+          "enum": ["both", "inline", "statusBar"],
+          "enumDescriptions": [
+            "游標旁與狀態列都顯示（游標在長行尾端時，游標旁的候選字可能超出畫面）",
+            "只在游標旁顯示",
+            "只在狀態列顯示"
+          ],
+          "default": "both",
+          "description": "候選字的顯示位置。"
+        },
+        "chineseIme.learning": {
+          "type": "boolean",
+          "default": true,
+          "description": "記住選過的字詞，下次優先顯示。"
+        },
+        "chineseIme.zhuyin.maxComposingLength": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 4,
+          "maximum": 60,
+          "description": "注音組字區最多容納的字數，超過時自動送出最前面的詞。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/engine.test.js",
+    "build-dict": "node tools/build-dict.js",
+    "package": "npx --yes @vscode/vsce package"
+  }
+}

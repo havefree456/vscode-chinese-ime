@@ -1,0 +1,275 @@
+'use strict';
+/**
+ * 拼音輸入（無聲調，輸出繁體），支援整句轉換、分段選字、聲母簡拼（例如 zgr → 中國人）
+ *
+ *  a–z      拼音（ü 可用 v 代替，例如 lv、nve）
+ *  '        音節分隔（例如 xi'an）
+ *  空白鍵    選擇反白的候選字
+ *  1–9      選擇候選字
+ *  - =      上一頁／下一頁
+ *  Enter    直接送出英文字母
+ */
+
+const { walk, applyPreference } = require('../dictionary');
+const { CandidateList, lastCharOf } = require('../candidates');
+const { Punctuator } = require('../punctuation');
+
+const MAX_SPAN = 8;
+const MAX_COMBOS = 3000;
+const MAX_ITEMS = 600;
+
+class PinyinScheme {
+  /**
+   * @param {import('../dictionary').BopomofoDictionary} dict
+   * @param {import('../dictionary').PinyinTable} table
+   * @param {import('../dictionary').UserModel} user
+   * @param {{pageSize:number, fullWidth:boolean}} options
+   */
+  constructor(dict, table, user, options) {
+    this.dict = dict;
+    this.table = table;
+    this.user = user;
+    this.options = options;
+    this.punct = new Punctuator('letters');
+    this.reset();
+  }
+
+  get id() {
+    return 'pinyin';
+  }
+
+  reset() {
+    this.raw = '';
+    this.parts = [];
+    this.segs = [];
+    this.cand = null;
+    this._cache = new Map();
+  }
+
+  isComposing() {
+    return this.raw.length > 0 || this.parts.length > 0;
+  }
+
+  handle(input) {
+    return input.kind === 'char' ? this._char(input.ch, input.lastChar) : this._key(input.name);
+  }
+
+  // -------------------------------------------------------------------------
+  _char(ch, lastChar) {
+    if (/^[a-z]$/.test(ch)) {
+      this.raw += ch;
+      this._refresh();
+      return {};
+    }
+
+    if (this.isComposing()) {
+      if (ch === "'") {
+        if (!this.raw.endsWith("'")) this.raw += "'";
+        this._refresh();
+        return {};
+      }
+      if (/^[1-9]$/.test(ch)) {
+        const item = this.cand && this.cand.pick(Number(ch) - 1);
+        return item ? this._select(item) : {};
+      }
+      if (ch === ' ') {
+        const item = this.cand && this.cand.current();
+        return item ? this._select(item) : { commit: this.flush() };
+      }
+      if (ch === '-') {
+        if (this.cand) this.cand.prevPage();
+        return {};
+      }
+      if (ch === '=') {
+        if (this.cand) this.cand.nextPage();
+        return {};
+      }
+      if (ch === '0') return {};
+      const pre = this.flush();
+      const punct = this.options.fullWidth ? this.punct.convert(ch, lastCharOf(pre)) : null;
+      return { commit: pre + (punct || ch) };
+    }
+
+    const punct = this.options.fullWidth ? this.punct.convert(ch, lastChar) : null;
+    return { commit: punct || ch };
+  }
+
+  _key(name) {
+    if (!this.isComposing()) return { passthrough: true };
+    switch (name) {
+      case 'Backspace':
+        if (this.raw) this.raw = this.raw.slice(0, -1);
+        if (!this.raw && this.parts.length) this.raw = this.parts.pop().raw;
+        if (!this.raw && !this.parts.length) this.reset();
+        else this._refresh();
+        return {};
+      case 'Enter': {
+        const out = this.flushRaw();
+        return { commit: out };
+      }
+      case 'Escape':
+        this.reset();
+        return {};
+      case 'Left':
+        if (this.cand) this.cand.move(-1);
+        return {};
+      case 'Right':
+        if (this.cand) this.cand.move(1);
+        return {};
+      case 'Up':
+      case 'PageUp':
+        if (this.cand) this.cand.prevPage();
+        return {};
+      case 'Down':
+      case 'PageDown':
+        if (this.cand) this.cand.nextPage();
+        return {};
+      default:
+        return {};
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  _refresh() {
+    this._cache = new Map();
+    this.segs = this.table.segment(this.raw);
+    this.cand = this.segs.length ? new CandidateList(this._buildCandidates(), this.options.pageSize) : null;
+  }
+
+  _prefKey(i, j) {
+    const segs = this.segs.slice(i, j);
+    if (segs.some((s) => s.kind !== 'full')) return null;
+    return 'pinyin:' + segs.map((s) => s.text).join("'");
+  }
+
+  /** 第 i 到 j 個音節所有可能的詞（分數高到低） */
+  _spanEntries(i, j) {
+    const ck = i + ',' + j;
+    if (this._cache.has(ck)) return this._cache.get(ck);
+    const segs = this.segs.slice(i, j);
+    let result = [];
+    if (segs.some((s) => s.kind === 'raw')) {
+      if (j - i === 1) result = [{ text: segs[0].text, score: -100 }];
+    } else {
+      const merged = new Map();
+      const addAll = (entries) => {
+        for (const e of entries) {
+          const old = merged.get(e.text);
+          if (old === undefined || e.score > old) merged.set(e.text, e.score);
+        }
+      };
+      let combos = 1;
+      for (const s of segs) combos *= s.options.length;
+      if (combos <= MAX_COMBOS) {
+        // 組合數少：直接列舉所有注音組合查表
+        const rec = (k, key) => {
+          if (k === segs.length) return addAll(this.dict.getToneless(key));
+          for (const o of segs[k].options) rec(k + 1, k === 0 ? o : key + '-' + o);
+        };
+        rec(0, '');
+      } else {
+        // 組合數多（簡拼）：依第一個音節取出候選詞，再逐一比對其餘音節
+        const sets = segs.map((s) => new Set(s.options));
+        const len = segs.length;
+        for (const first of segs[0].options) {
+          for (const tk of this.dict.getTonelessByFirst(first)) {
+            // 先用 '-' 的數量快速篩掉長度不符的讀音
+            let dashes = 0;
+            for (let p = tk.indexOf('-'); p >= 0 && dashes < len; p = tk.indexOf('-', p + 1)) dashes++;
+            if (dashes !== len - 1) continue;
+            const syls = tk.split('-');
+            let ok = true;
+            for (let k = 1; k < len && ok; k++) ok = sets[k].has(syls[k]);
+            if (ok) addAll(this.dict.getToneless(tk));
+          }
+        }
+      }
+      for (const [text, score] of merged) result.push({ text, score });
+      result.sort((a, b) => b.score - a.score);
+      const pk = this._prefKey(i, j);
+      if (pk) result = applyPreference(result, this.user.preferred(pk));
+    }
+    this._cache.set(ck, result);
+    return result;
+  }
+
+  _lookupTop(i, j) {
+    const list = this._spanEntries(i, j);
+    if (!list.length) return null;
+    // 學過的詞會被排在最前面；以最高分參與整句計算
+    let max = -Infinity;
+    for (const e of list) if (e.score > max) max = e.score;
+    return list[0].score === max ? list[0] : { text: list[0].text, score: max };
+  }
+
+  _sentence(n) {
+    const segs = walk(n, (i, j) => this._lookupTop(i, j), MAX_SPAN);
+    return segs ? segs.map((s) => s.text).join('') : null;
+  }
+
+  _buildCandidates() {
+    const n = this.segs.length;
+    const items = [];
+    const seen = new Set();
+    const add = (text, count) => {
+      const k = count + '|' + text;
+      if (seen.has(k)) return;
+      seen.add(k);
+      items.push({ text, count });
+    };
+    if (n >= 2) {
+      const s = this._sentence(n);
+      if (s) add(s, n);
+    }
+    for (let len = Math.min(n, MAX_SPAN); len >= 1 && items.length < MAX_ITEMS; len--) {
+      for (const e of this._spanEntries(0, len)) {
+        add(e.text, len);
+        if (items.length >= MAX_ITEMS) break;
+      }
+    }
+    return items;
+  }
+
+  _select(item) {
+    let end = this.segs[item.count - 1].end;
+    while (this.raw[end] === "'") end++;
+    const pk = item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
+    if (pk) this.user.pick(pk, item.text);
+    this.parts.push({ text: item.text, raw: this.raw.slice(0, end) });
+    this.raw = this.raw.slice(end);
+    if (!this.raw) {
+      const out = this.parts.map((p) => p.text).join('');
+      this.reset();
+      return { commit: out };
+    }
+    this._refresh();
+    return {};
+  }
+
+  /** 送出整句轉換結果 */
+  flush() {
+    let out = this.parts.map((p) => p.text).join('');
+    if (this.segs.length) out += this._sentence(this.segs.length) || this.raw;
+    this.reset();
+    return out;
+  }
+
+  /** 送出已選的中文 + 尚未轉換的英文字母 */
+  flushRaw() {
+    const out = this.parts.map((p) => p.text).join('') + this.raw;
+    this.reset();
+    return out;
+  }
+
+  view() {
+    let pre = this.parts.map((p) => p.text).join('') + this.segs.map((s) => s.text).join("'");
+    if (this.raw.endsWith("'")) pre += "'";
+    return {
+      preedit: pre,
+      caret: null,
+      candidates: this.cand && this.cand.length ? this.cand.view() : null,
+    };
+  }
+}
+
+module.exports = { PinyinScheme };
