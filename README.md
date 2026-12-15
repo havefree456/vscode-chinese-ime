@@ -11,10 +11,10 @@
 
 ## 安裝（離線）
 
-把 `chinese-ime-1.1.0.vsix` 複製到 RHEL 機器上，然後擇一：
+把 `chinese-ime-1.2.0.vsix` 複製到 RHEL 機器上，然後擇一：
 
 ```bash
-code --install-extension chinese-ime-1.1.0.vsix
+code --install-extension chinese-ime-1.2.0.vsix
 ```
 
 或在 VSCode 中：擴充功能面板 → 右上角「⋯」→「從 VSIX 安裝…」。
@@ -31,6 +31,21 @@ code --install-extension chinese-ime-1.1.0.vsix
 | 數字鍵盤 | 中文模式下直接輸入數字與 `+ - * / .` |
 
 指令面板（`Ctrl+Shift+P`）輸入「中文輸入法」可看到所有指令。
+
+### 中文標點（注音、拼音、倉頡通用）
+
+| 按鍵 | 輸出 |
+| --- | --- |
+| `Ctrl+'` | 、 |
+| `Ctrl+,` | ， |
+| `Ctrl+.` | 。 |
+| `Ctrl+;` | ； |
+| `Shift+/` | ？ |
+| `Shift+;` | ： |
+| `Shift+1` | ！ |
+
+組字中按下會先送出組字內容，再輸入標點。
+`Ctrl+,`（VSCode 的「開啟設定」）與 `Ctrl+.`（「快速修正」）只在中文模式下改為輸出標點，切回「英」即恢復原本功能。
 
 ### 注音
 

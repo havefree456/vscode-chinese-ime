@@ -197,6 +197,19 @@ test('倉頡：基本輸入與萬用字元', async () => {
   assert.equal(type(s, 'hqi,'), '我，');
 });
 
+test('中文標點：Shift+/ Shift+; Shift+1 在三種輸入法都輸出全形', async () => {
+  for (const id of ['zhuyin', 'pinyin', 'cangjie']) {
+    const s = await make(id);
+    assert.equal(type(s, '?'), '？', id + ' ?');
+    assert.equal(type(s, ':'), '：', id + ' :');
+    assert.equal(type(s, '!'), '！', id + ' !');
+  }
+  // 組字中按下：先送出組字內容
+  assert.equal(type(await make('zhuyin'), '5j/ ?'), '中？');
+  assert.equal(type(await make('pinyin'), 'nihao!'), '你好！');
+  assert.equal(type(await make('cangjie'), 'hqi:'), '我：');
+});
+
 test('整句轉換：walk 在缺字時仍可走完', () => {
   const segs = walk(3, (i, j) => (j - i === 1 ? { text: 'x', score: -1 } : null), 8);
   assert.equal(segs.length, 3);

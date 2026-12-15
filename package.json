@@ -2,7 +2,7 @@
   "name": "chinese-ime",
   "displayName": "中文輸入法（注音／拼音／倉頡）",
   "description": "不需要系統中文輸入法，直接在 VSCode 編輯器內輸入繁體中文。支援注音（大千鍵盤，整句選字）、拼音、倉頡。詞庫內建、完全離線。",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -70,6 +70,11 @@
       { "command": "chineseIme.key", "args": "End", "key": "end", "when": "editorTextFocus && chineseIme.composing" },
       { "command": "chineseIme.key", "args": "PageUp", "key": "pageup", "when": "editorTextFocus && chineseIme.composing" },
       { "command": "chineseIme.key", "args": "PageDown", "key": "pagedown", "when": "editorTextFocus && chineseIme.composing" },
+
+      { "command": "chineseIme.typeRaw", "args": "、", "key": "ctrl+'", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "，", "key": "ctrl+,", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "。", "key": "ctrl+.", "when": "editorTextFocus && chineseIme.active" },
+      { "command": "chineseIme.typeRaw", "args": "；", "key": "ctrl+;", "when": "editorTextFocus && chineseIme.active" },
 
       { "command": "chineseIme.typeRaw", "args": "0", "key": "numpad0", "when": "editorTextFocus && chineseIme.active" },
       { "command": "chineseIme.typeRaw", "args": "1", "key": "numpad1", "when": "editorTextFocus && chineseIme.active" },
