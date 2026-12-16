@@ -7,7 +7,7 @@
  *  空白鍵    選擇反白的候選字
  *  1–9      選擇候選字
  *  - =      上一頁／下一頁
- *  Enter    直接送出英文字母
+ *  Enter    送出轉換後的中文
  */
 
 const { walk, applyPreference } = require('../dictionary');
@@ -56,8 +56,15 @@ class PinyinScheme {
 
   // -------------------------------------------------------------------------
   _char(ch, lastChar) {
+    // 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的拼音
+    if (/^[A-Z]$/.test(ch)) ch = ch.toLowerCase();
     if (/^[a-z]$/.test(ch)) {
-      this.raw += ch;
+      const next = this.raw + ch;
+      // 不接受組不成拼音的字母（例如以 i、u、v 開頭），避免把英文字母當成結果送出
+      if (this.table.segment(next).some((s) => s.kind === 'raw')) {
+        return { bell: `「${next.replace(/'/g, '')}」不是有效的拼音` };
+      }
+      this.raw = next;
       this._refresh();
       return {};
     }
@@ -103,30 +110,42 @@ class PinyinScheme {
         if (!this.raw && !this.parts.length) this.reset();
         else this._refresh();
         return {};
-      case 'Enter': {
-        const out = this.flushRaw();
-        return { commit: out };
-      }
+      case 'Enter':
+        // 中文模式只輸入中文：Enter 送出轉換後的中文（不再送出英文字母）
+        return { commit: this.flush() };
       case 'Escape':
         this.reset();
         return {};
-      case 'Left':
+      case 'Tab':
+        return { commit: this.flush(), passthrough: true };
+      // 與注音相同：↑↓ 移動反白，←→ 與 PageUp/PageDown 換頁
+      case 'Up':
         if (this.cand) this.cand.move(-1);
         return {};
-      case 'Right':
+      case 'Down':
         if (this.cand) this.cand.move(1);
         return {};
-      case 'Up':
+      case 'Left':
       case 'PageUp':
         if (this.cand) this.cand.prevPage();
         return {};
-      case 'Down':
+      case 'Right':
       case 'PageDown':
         if (this.cand) this.cand.nextPage();
         return {};
       default:
         return {};
     }
+  }
+
+  hasWindow() {
+    return !!(this.cand && this.cand.length);
+  }
+
+  /** 表格檢視（清單）選取第 index 個候選字 */
+  selectAt(index) {
+    const item = this.cand && this.cand.items[index];
+    return item ? this._select(item) : {};
   }
 
   // -------------------------------------------------------------------------

@@ -9,6 +9,7 @@ const { BopomofoDictionary, CangjieDictionary, PinyinTable } = require('./dictio
 const { ZhuyinScheme } = require('./schemes/zhuyin');
 const { PinyinScheme } = require('./schemes/pinyin');
 const { CangjieScheme } = require('./schemes/cangjie');
+const { Big5Table } = require('./special');
 
 const SCHEMES = {
   zhuyin: { label: '注音', detail: '標準（大千）鍵盤排列，整句選字' },
@@ -22,10 +23,17 @@ class Engine {
     this.bopomofo = null;
     this.pinyin = null;
     this.cangjie = null;
+    this.big5 = null;
   }
 
   async _read(name) {
     return fs.promises.readFile(path.join(this.dataDir, name), 'utf8');
+  }
+
+  /** Big5 碼 → 字元（`B 特殊輸入用；第一次使用時才載入對照表） */
+  big5Lookup(code) {
+    if (!this.big5) this.big5 = new Big5Table(fs.readFileSync(path.join(this.dataDir, 'big5.txt'), 'utf8'));
+    return this.big5.lookup(code);
   }
 
   /** 確保指定方案需要的詞庫已載入 */

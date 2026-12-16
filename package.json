@@ -2,7 +2,7 @@
   "name": "chinese-ime",
   "displayName": "中文輸入法（注音／拼音／倉頡）",
   "description": "不需要系統中文輸入法，直接在 VSCode 編輯器內輸入繁體中文。支援注音（大千鍵盤，整句選字）、拼音、倉頡。詞庫內建、完全離線。",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -41,61 +41,329 @@
     "onCommand:chineseIme.useZhuyin",
     "onCommand:chineseIme.usePinyin",
     "onCommand:chineseIme.useCangjie",
-    "onCommand:chineseIme.cycle"
+    "onCommand:chineseIme.cycle",
+    "onCommand:chineseIme.toggleWidth",
+    "onCommand:chineseIme.nextScheme"
   ],
   "contributes": {
     "commands": [
-      { "command": "chineseIme.toggle", "title": "切換中／英文輸入", "category": "中文輸入法" },
-      { "command": "chineseIme.selectScheme", "title": "選擇輸入法", "category": "中文輸入法" },
-      { "command": "chineseIme.useZhuyin", "title": "使用注音", "category": "中文輸入法" },
-      { "command": "chineseIme.usePinyin", "title": "使用拼音", "category": "中文輸入法" },
-      { "command": "chineseIme.useCangjie", "title": "使用倉頡", "category": "中文輸入法" },
-      { "command": "chineseIme.cycle", "title": "依序切換輸入法（注音 → 拼音 → 倉頡 → 英）", "category": "中文輸入法" },
-      { "command": "chineseIme.enable", "title": "開啟中文輸入", "category": "中文輸入法" },
-      { "command": "chineseIme.disable", "title": "關閉中文輸入（英文）", "category": "中文輸入法" },
-      { "command": "chineseIme.clearLearning", "title": "清除選字學習記錄", "category": "中文輸入法" }
+      {
+        "command": "chineseIme.toggle",
+        "title": "切換中／英文輸入（按兩下 Shift）",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.toggleWidth",
+        "title": "切換全形／半形（Shift+Space）",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.nextScheme",
+        "title": "切換輸入法：注音 → 拼音 → 倉頡（Ctrl+Shift+Space）",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.cycle",
+        "title": "依序切換：中(注音) → 中(拼音) → 中(倉頡) → 英（舊版 1.1–1.2 的 Shift+Space）",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.selectScheme",
+        "title": "選擇輸入法",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.useZhuyin",
+        "title": "使用注音",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.usePinyin",
+        "title": "使用拼音",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.useCangjie",
+        "title": "使用倉頡",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.enable",
+        "title": "開啟中文輸入",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.disable",
+        "title": "關閉中文輸入（英文）",
+        "category": "中文輸入法"
+      },
+      {
+        "command": "chineseIme.clearLearning",
+        "title": "清除選字學習記錄",
+        "category": "中文輸入法"
+      }
     ],
     "keybindings": [
-      { "command": "chineseIme.cycle", "key": "shift+space", "when": "editorTextFocus" },
-
-      { "command": "chineseIme.key", "args": "Backspace", "key": "backspace", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Delete", "key": "delete", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Enter", "key": "enter", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Escape", "key": "escape", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Left", "key": "left", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Right", "key": "right", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Up", "key": "up", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Down", "key": "down", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "Home", "key": "home", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "End", "key": "end", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "PageUp", "key": "pageup", "when": "editorTextFocus && chineseIme.composing" },
-      { "command": "chineseIme.key", "args": "PageDown", "key": "pagedown", "when": "editorTextFocus && chineseIme.composing" },
-
-      { "command": "chineseIme.typeRaw", "args": "、", "key": "ctrl+'", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "，", "key": "ctrl+,", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "。", "key": "ctrl+.", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "；", "key": "ctrl+;", "when": "editorTextFocus && chineseIme.active" },
-
-      { "command": "chineseIme.typeRaw", "args": "0", "key": "numpad0", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "1", "key": "numpad1", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "2", "key": "numpad2", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "3", "key": "numpad3", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "4", "key": "numpad4", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "5", "key": "numpad5", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "6", "key": "numpad6", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "7", "key": "numpad7", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "8", "key": "numpad8", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "9", "key": "numpad9", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": ".", "key": "numpad_decimal", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "+", "key": "numpad_add", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "-", "key": "numpad_subtract", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "*", "key": "numpad_multiply", "when": "editorTextFocus && chineseIme.active" },
-      { "command": "chineseIme.typeRaw", "args": "/", "key": "numpad_divide", "when": "editorTextFocus && chineseIme.active" }
+      {
+        "command": "chineseIme.toggle",
+        "key": "shift shift",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "chineseIme.toggleWidth",
+        "key": "shift+space",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "chineseIme.nextScheme",
+        "key": "ctrl+shift+space",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Backspace",
+        "key": "backspace",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Delete",
+        "key": "delete",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Enter",
+        "key": "enter",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Escape",
+        "key": "escape",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Left",
+        "key": "left",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Right",
+        "key": "right",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Up",
+        "key": "up",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Down",
+        "key": "down",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Home",
+        "key": "home",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "End",
+        "key": "end",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "PageUp",
+        "key": "pageup",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "PageDown",
+        "key": "pagedown",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Tab",
+        "key": "tab",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Paste",
+        "key": "ctrl+v",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "Paste",
+        "key": "shift+insert",
+        "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "、",
+        "key": "ctrl+'",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "，",
+        "key": "ctrl+,",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "。",
+        "key": "ctrl+.",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "；",
+        "key": "ctrl+;",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "？",
+        "key": "ctrl+shift+/",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "：",
+        "key": "ctrl+shift+;",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "！",
+        "key": "ctrl+shift+1",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "（",
+        "key": "ctrl+shift+9",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "）",
+        "key": "ctrl+shift+0",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "0",
+        "key": "numpad0",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "1",
+        "key": "numpad1",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "2",
+        "key": "numpad2",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "3",
+        "key": "numpad3",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "4",
+        "key": "numpad4",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "5",
+        "key": "numpad5",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "6",
+        "key": "numpad6",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "7",
+        "key": "numpad7",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "8",
+        "key": "numpad8",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "9",
+        "key": "numpad9",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": ".",
+        "key": "numpad_decimal",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "+",
+        "key": "numpad_add",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "-",
+        "key": "numpad_subtract",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "*",
+        "key": "numpad_multiply",
+        "when": "editorTextFocus && chineseIme.active"
+      },
+      {
+        "command": "chineseIme.typeRaw",
+        "args": "/",
+        "key": "numpad_divide",
+        "when": "editorTextFocus && chineseIme.active"
+      }
     ],
     "menus": {
       "commandPalette": [
-        { "command": "chineseIme.enable", "when": "!chineseIme.active" },
-        { "command": "chineseIme.disable", "when": "chineseIme.active" }
+        {
+          "command": "chineseIme.enable",
+          "when": "!chineseIme.active"
+        },
+        {
+          "command": "chineseIme.disable",
+          "when": "chineseIme.active"
+        }
       ]
     },
     "configuration": {
@@ -105,20 +373,42 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["zhuyin", "pinyin", "cangjie", "off"],
-            "enumDescriptions": ["中（注音）", "中（拼音）", "中（倉頡）", "英（關閉中文輸入）"]
+            "enum": [
+              "zhuyin",
+              "pinyin",
+              "cangjie",
+              "off"
+            ],
+            "enumDescriptions": [
+              "注音",
+              "拼音",
+              "倉頡",
+              "（舊設定用，會略過）"
+            ]
           },
           "uniqueItems": true,
           "minItems": 1,
-          "default": ["zhuyin", "pinyin", "cangjie", "off"],
-          "description": "按 Shift+Space 時依序切換的輸入法，off 代表英文。例如只想在注音與英文間切換，可設為 [\"zhuyin\", \"off\"]。"
+          "default": [
+            "zhuyin",
+            "pinyin",
+            "cangjie"
+          ],
+          "description": "Ctrl+Shift+Space 切換輸入法的順序。例如只用注音，可設為 [\"zhuyin\"]。"
         },
         "chineseIme.defaultScheme": {
           "type": "string",
-          "enum": ["zhuyin", "pinyin", "cangjie"],
-          "enumDescriptions": ["注音（大千鍵盤）", "拼音", "倉頡"],
+          "enum": [
+            "zhuyin",
+            "pinyin",
+            "cangjie"
+          ],
+          "enumDescriptions": [
+            "注音（大千鍵盤）",
+            "拼音",
+            "倉頡"
+          ],
           "default": "zhuyin",
-          "description": "「切換中／英文輸入」指令與啟動時自動開啟所使用的輸入法（之後會記住最後一次使用的輸入法）。"
+          "description": "第一次開啟中文輸入時使用的輸入法（之後會記住最後一次使用的輸入法）。"
         },
         "chineseIme.enableOnStartup": {
           "type": "boolean",
@@ -139,7 +429,11 @@
         },
         "chineseIme.candidateDisplay": {
           "type": "string",
-          "enum": ["both", "inline", "statusBar"],
+          "enum": [
+            "both",
+            "inline",
+            "statusBar"
+          ],
           "enumDescriptions": [
             "游標旁與狀態列都顯示（游標在長行尾端時，游標旁的候選字可能超出畫面）",
             "只在游標旁顯示",
@@ -152,6 +446,11 @@
           "type": "boolean",
           "default": true,
           "description": "記住選過的字詞，下次優先顯示。"
+        },
+        "chineseIme.associatedPhrases": {
+          "type": "boolean",
+          "default": false,
+          "description": "注音選字後顯示關聯詞（例如選「好」後顯示 像、的…），按 Shift+數字選取。"
         },
         "chineseIme.zhuyin.maxComposingLength": {
           "type": "integer",

@@ -49,6 +49,8 @@ class CangjieScheme {
   }
 
   _char(ch, lastChar) {
+    // 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的倉頡碼
+    if (/^[A-Z]$/.test(ch)) ch = ch.toLowerCase();
     if (/^[a-z]$/.test(ch)) {
       if (this.code.replace(/\*/g, '').length >= MAX_CODE) return { bell: '倉頡碼最多五碼' };
       this.code += ch;
@@ -103,23 +105,36 @@ class CangjieScheme {
       case 'Escape':
         this.reset();
         return {};
-      case 'Left':
+      case 'Tab':
+        return { commit: this.flush(), passthrough: true };
+      // 與注音相同：↑↓ 移動反白，←→ 與 PageUp/PageDown 換頁
+      case 'Up':
         if (this.cand) this.cand.move(-1);
         return {};
-      case 'Right':
+      case 'Down':
         if (this.cand) this.cand.move(1);
         return {};
-      case 'Up':
+      case 'Left':
       case 'PageUp':
         if (this.cand) this.cand.prevPage();
         return {};
-      case 'Down':
+      case 'Right':
       case 'PageDown':
         if (this.cand) this.cand.nextPage();
         return {};
       default:
         return {};
     }
+  }
+
+  hasWindow() {
+    return !!(this.cand && this.cand.length);
+  }
+
+  /** 表格檢視（清單）選取第 index 個候選字 */
+  selectAt(index) {
+    const item = this.cand && this.cand.items[index];
+    return item ? this._select(item) : {};
   }
 
   _lookup() {

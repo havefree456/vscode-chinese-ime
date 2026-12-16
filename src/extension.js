@@ -1,16 +1,48 @@
 'use strict';
 /**
  * VSCode 整合：
- *  - 開啟中文模式時接管 `type` 指令攔截按鍵；關閉時歸還（不影響其他功能）
+ *  - 中文模式（或全形模式）時接管 `type` 指令攔截按鍵；都關閉時歸還（不影響其他功能）
  *  - 組字內容與候選字以裝飾（decoration）顯示在游標處，不會改動文件
- *  - 組字中才啟用的按鍵（Backspace、Enter、Esc、方向鍵…）透過 keybinding + context key 處理
+ *  - 組字中才啟用的按鍵（Backspace、Enter、Esc、方向鍵、Tab…）透過 keybinding + context key 處理
+ *  - 切換鍵比照微軟注音：按兩下 Shift 切換中／英（VSCode 無法偵測單按 Shift）、
+ *    Shift+Space 切換全形／半形、Ctrl+Shift+Space 切換注音／拼音／倉頡
  */
 
 const vscode = require('vscode');
 const { Engine, SCHEMES } = require('./engine');
 const { UserModel } = require('./dictionary');
+const { SpecialInput } = require('./special');
+const { fullWidthText } = require('./punctuation');
+const { LAYOUT, TONES } = require('./schemes/zhuyin');
 
-const DEFAULT_CYCLE = ['zhuyin', 'pinyin', 'cangjie', 'off'];
+/**
+ * 系統輸入法（Windows 的微軟注音在中文模式）被強迫結束組字時，會把注音符號直接送出。
+ * 換回原本的按鍵（標準／大千排列），交給本擴充功能的輸入法處理。
+ */
+const OS_IME_KEYS = {};
+for (const [key, sym] of Object.entries(LAYOUT)) OS_IME_KEYS[sym] = key;
+for (const [key, sym] of Object.entries(TONES)) OS_IME_KEYS[sym] = key;
+
+/** 把系統輸入法送來的文字換回按鍵；含其他字元時回傳 null */
+function toKeystrokes(text) {
+  let out = '';
+  for (const ch of text) {
+    if (OS_IME_KEYS[ch]) out += OS_IME_KEYS[ch];
+    else if (/^[\x20-\x7e]$/.test(ch)) out += ch;
+    else return null;
+  }
+  return out;
+}
+
+const SCHEME_IDS = Object.keys(SCHEMES);
+
+/** 用來讓編輯器暫時失去焦點、結束系統輸入法組字的指令（依序找第一個存在的） */
+const BLUR_COMMANDS = [
+  'workbench.action.focusStatusBar',
+  'workbench.action.focusActivityBar',
+  'workbench.action.focusTitleBar',
+  'workbench.action.focusBanner',
+];
 const NBSP = ' ';
 const CARET = '▏';
 
@@ -27,6 +59,8 @@ const DEFAULT_ACTIONS = {
   End: ['cursorEnd'],
   PageUp: ['cursorPageUp'],
   PageDown: ['cursorPageDown'],
+  Tab: ['tab'],
+  Paste: ['editor.action.clipboardPasteAction'],
   Escape: null,
 };
 
@@ -40,6 +74,7 @@ function readOptions(target) {
   o.pageSize = Math.min(9, Math.max(3, c.get('candidatesPerPage', 9) | 0));
   o.fullWidth = c.get('fullWidthPunctuation', true);
   o.maxSyllables = Math.min(60, Math.max(4, c.get('zhuyin.maxComposingLength', 20) | 0));
+  o.associated = c.get('associatedPhrases', false);
   const display = c.get('candidateDisplay', 'both');
   o.inline = display !== 'statusBar';
   o.statusBar = display !== 'inline';
@@ -48,11 +83,12 @@ function readOptions(target) {
 
 const spaces = (s) => s.replace(/ /g, NBSP);
 
-function formatCandidates(c) {
+function candidateText(c, sep) {
   const parts = c.items.map((t, i) => (i === c.highlight ? '▶' : '') + (i + 1) + '.' + t);
-  let s = NBSP + parts.join(NBSP + NBSP) + NBSP;
-  if (c.pageCount > 1) s += NBSP + (c.page + 1) + '/' + c.pageCount + NBSP;
-  return spaces(s);
+  let s = (c.kind === 'assoc' ? '關聯詞(Shift+數字)' + sep : '') + parts.join(sep);
+  if (c.pageCount > 1) s += sep + (c.page + 1) + '/' + c.pageCount;
+  if (c.expanded) s += sep + '（清單中選字）';
+  return s;
 }
 
 class ImeController {
@@ -61,6 +97,7 @@ class ImeController {
     this.context = context;
     this.disposables = [];
     this.enabled = false;
+    this.fullWidth = false;
     this.engine = new Engine(context.asAbsolutePath('data'));
     this.options = readOptions();
     this.schemes = new Map();
@@ -68,11 +105,13 @@ class ImeController {
     this.schemeId = SCHEMES[saved] ? saved : cfg().get('defaultScheme', 'zhuyin');
     this.user = new UserModel(context.globalState.get('chineseIme.userModel'), (data) => this._saveUser(data));
     this.user.enabled = cfg().get('learning', true);
+    this.special = new SpecialInput((code) => this.engine.big5Lookup(code));
     this.typeOverride = null;
     this.queue = Promise.resolve();
     this.ctx = {};
     this.renderedEditor = null;
     this.renderedSelections = [];
+    this.picker = null;
     this.output = vscode.window.createOutputChannel('中文輸入法');
 
     this.status = vscode.window.createStatusBarItem('chineseIme.status', vscode.StatusBarAlignment.Right, 100);
@@ -86,14 +125,16 @@ class ImeController {
     this.decoration = vscode.window.createTextEditorDecorationType({});
 
     const reg = (id, fn) => this.disposables.push(vscode.commands.registerCommand(id, fn));
-    reg('chineseIme.toggle', () => this.enqueue(() => (this.enabled ? this._disable() : this._enable())));
+    reg('chineseIme.toggle', () => this.enqueue(() => this._toggleChinese()));
+    reg('chineseIme.toggleWidth', () => this.enqueue(() => this._toggleWidth()));
+    reg('chineseIme.nextScheme', () => this.enqueue(() => this._nextScheme()));
+    reg('chineseIme.cycle', () => this.enqueue(() => this._cycle()));
     reg('chineseIme.enable', () => this.enqueue(() => this._enable()));
     reg('chineseIme.disable', () => this.enqueue(() => this._disable()));
     reg('chineseIme.selectScheme', () => this._pickScheme());
     reg('chineseIme.useZhuyin', () => this.enqueue(() => this._switchScheme('zhuyin')));
     reg('chineseIme.usePinyin', () => this.enqueue(() => this._switchScheme('pinyin')));
     reg('chineseIme.useCangjie', () => this.enqueue(() => this._switchScheme('cangjie')));
-    reg('chineseIme.cycle', () => this.enqueue(() => this._cycle()));
     reg('chineseIme.clearLearning', () => this._clearLearning());
     reg('chineseIme.key', (name) => this.enqueue(() => this._onKey(name)));
     reg('chineseIme.typeRaw', (text) => this.enqueue(() => this._onRaw(String(text))));
@@ -101,7 +142,11 @@ class ImeController {
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor((e) => this.enqueue(() => this._onEditorChanged(e))),
       vscode.window.onDidChangeTextEditorSelection((e) => {
-        if (this._composing() && e.textEditor === this.renderedEditor) this._render();
+        if (!this._composing() || e.textEditor !== this.renderedEditor) return;
+        // 本擴充功能自己送出文字造成的游標移動：只更新畫面
+        if (this._selfEditing > 0) return this._render();
+        // 組字中游標被移到別處（滑鼠點擊、Ctrl+Home、移至行…）：與一般輸入法相同，先在原位置送出組字內容
+        this.enqueue(() => this._commitAtRendered());
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (!e.affectsConfiguration('chineseIme')) return;
@@ -111,6 +156,11 @@ class ImeController {
         this._render();
       })
     );
+
+    // 啟動時就接管 type，之後一直保留（英文模式直接轉交原本的輸入）。
+    // 若等到切換成中文才註冊，註冊需要一點時間，切換後馬上打的字會直接以英文輸出。
+    this._registerTypeOverride();
+    this._registerCompositionGuard();
 
     this._updateStatus();
     this.status.show();
@@ -131,7 +181,11 @@ class ImeController {
 
   _composing() {
     const s = this.scheme;
-    return !!(this.enabled && s && s.isComposing());
+    return !!(this.enabled && ((s && s.isComposing()) || this.special.active));
+  }
+
+  _flash(text) {
+    vscode.window.setStatusBarMessage(text, 2500);
   }
 
   // ---------------------------------------------------------------------------
@@ -153,24 +207,68 @@ class ImeController {
     return true;
   }
 
-  _installTypeOverride() {
-    if (this.typeOverride) return true;
+  _registerTypeOverride() {
     try {
       this.typeOverride = vscode.commands.registerCommand('type', (args) => this.enqueue(() => this._onType(args)));
-      return true;
     } catch (err) {
+      // 另一個擴充功能（例如 Vim 模擬器）已經接管了 type
       this._log(err);
-      vscode.window.showErrorMessage(
-        '中文輸入法無法啟用：另一個擴充功能（例如 Vim 模擬器）已經接管了鍵盤輸入。請先停用該擴充功能。'
-      );
-      return false;
+      this.typeOverride = null;
     }
+  }
+
+  /**
+   * 系統輸入法（例如 Windows 的微軟注音）在中文模式下開始組字時，強迫它立刻結束。
+   *
+   * 微軟注音即使在英文模式，Ctrl+符號（例如 Ctrl+,）也會由它輸出全形符號並開始組字，
+   * 之後的按鍵都被它吃掉，VSCode 改用 replacePreviousChar 寫入英文字母，還會蓋掉前面的字。
+   * 把焦點移到狀態列再移回編輯器，系統輸入法就會結束組字，按鍵回到本擴充功能。
+   */
+  _registerCompositionGuard() {
+    const reg = (id, fn) => {
+      try {
+        this.disposables.push(vscode.commands.registerCommand(id, fn));
+      } catch (err) {
+        this._log(err); // 另一個擴充功能已接管
+      }
+    };
+    reg('compositionStart', (args) => this._onCompositionStart(args));
+    reg('compositionEnd', (args) => vscode.commands.executeCommand('default:compositionEnd', args));
+    // 系統輸入法組字時，VSCode 用這兩個指令「取代游標前的字」；中文模式下會蓋掉已輸入的字，所以忽略
+    reg('replacePreviousChar', (args) => this._onOsReplace('replacePreviousChar', args));
+    reg('compositionType', (args) => this._onOsReplace('compositionType', args));
+    this._blurCommand = null;
+    vscode.commands.getCommands(true).then((all) => {
+      this._blurCommand = BLUR_COMMANDS.find((c) => all.includes(c)) || null;
+    });
+  }
+
+  _onOsReplace(id, args) {
+    if (!this.enabled) return vscode.commands.executeCommand('default:' + id, args);
+    this._log('中文模式下忽略系統輸入法的 ' + id + ' ' + JSON.stringify(args || {}));
+    return undefined;
+  }
+
+  async _onCompositionStart(args) {
+    await vscode.commands.executeCommand('default:compositionStart', args);
+    if (!this.enabled || !this._blurCommand) return;
+    this._log('系統輸入法開始組字，強迫結束（' + this._blurCommand + '）');
+    await vscode.commands.executeCommand(this._blurCommand);
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  }
+
+  _canIntercept() {
+    if (this.typeOverride) return true;
+    vscode.window.showErrorMessage(
+      '中文輸入法無法啟用：另一個擴充功能（例如 Vim 模擬器）已經接管了鍵盤輸入。請先停用該擴充功能。'
+    );
+    return false;
   }
 
   async _enable() {
     if (this.enabled) return;
+    if (!this._canIntercept()) return;
     if (!(await this._ensureScheme(this.schemeId))) return;
-    if (!this._installTypeOverride()) return;
     this.enabled = true;
     this._updateStatus();
     this._afterChange();
@@ -178,14 +276,40 @@ class ImeController {
 
   async _disable() {
     if (!this.enabled) return;
-    await this._commitPending(true);
+    await this._leaveComposition();
     this.enabled = false;
-    if (this.typeOverride) {
-      this.typeOverride.dispose();
-      this.typeOverride = null;
-    }
     this._updateStatus();
     this._afterChange();
+  }
+
+  /**
+   * 切換到英文時的組字內容：
+   * 注音、倉頡直接刪除（尚未打完的注音／字碼沒有意義）；
+   * 拼音送出已選的中文與打過的英文字母（打錯模式時可以直接當英文用）。
+   */
+  async _leaveComposition() {
+    this.special.cancel();
+    const s = this.scheme;
+    if (!s || !s.isComposing()) return;
+    if (s.id === 'pinyin') await this._insert(s.flushRaw());
+    else s.reset();
+  }
+
+  /** 按兩下 Shift：切換中／英（切回中文時使用上次的輸入法） */
+  async _toggleChinese() {
+    if (this.enabled) await this._disable();
+    else await this._enable();
+    this._flash('$(keyboard) ' + this._modeLabel());
+  }
+
+  /** Shift+Space：切換全形／半形 */
+  async _toggleWidth() {
+    if (!this.fullWidth && !this._canIntercept()) return;
+    await this._commitPending(false);
+    this.fullWidth = !this.fullWidth;
+    this._updateStatus();
+    this._afterChange();
+    this._flash('$(keyboard) ' + (this.fullWidth ? '全形' : '半形'));
   }
 
   async _switchScheme(id) {
@@ -201,29 +325,31 @@ class ImeController {
     this._afterChange();
   }
 
-  /** Shift+Space 的切換順序（設定 chineseIme.cycleOrder），'off' 代表英文 */
-  _cycleOrder() {
+  /** Ctrl+Shift+Space 的切換順序（設定 chineseIme.cycleOrder，舊設定中的 off 略過） */
+  _schemeOrder() {
     const raw = cfg().get('cycleOrder');
     const order = [];
     for (const id of Array.isArray(raw) ? raw : []) {
-      if ((id === 'off' || SCHEMES[id]) && !order.includes(id)) order.push(id);
+      if (SCHEMES[id] && !order.includes(id)) order.push(id);
     }
-    return order.length ? order : DEFAULT_CYCLE;
+    return order.length ? order : SCHEME_IDS;
   }
 
-  /** 依序切換：中(注音) → 中(拼音) → 中(倉頡) → 英 → … */
+  /** Ctrl+Shift+Space：依序切換注音／拼音／倉頡 */
+  async _nextScheme() {
+    const order = this._schemeOrder();
+    const i = order.indexOf(this.schemeId);
+    await this._switchScheme(order[(i + 1) % order.length]);
+    this._flash('$(keyboard) ' + this._modeLabel());
+  }
+
+  /** 舊版的四段循環（中(注音) → 中(拼音) → 中(倉頡) → 英），保留給自訂快速鍵使用 */
   async _cycle() {
-    const order = this._cycleOrder();
+    const order = this._schemeOrder().concat('off');
     const current = this.enabled ? this.schemeId : 'off';
     const next = order[(order.indexOf(current) + 1) % order.length];
     if (next === 'off') await this._disable();
     else await this._switchScheme(next);
-  }
-
-  _cycleHint() {
-    return this._cycleOrder()
-      .map((id) => (id === 'off' ? '英' : '中(' + SCHEMES[id].label + ')'))
-      .join(' → ');
   }
 
   async _pickScheme() {
@@ -233,11 +359,16 @@ class ImeController {
       id,
     }));
     items.push({ label: (this.enabled ? '' : '$(check) ') + '英文', description: '關閉中文輸入法', id: 'off' });
+    items.push({ label: (this.fullWidth ? '$(check) ' : '') + '全形', description: 'Shift+Space', id: 'width' });
     const pick = await vscode.window.showQuickPick(items, {
-      placeHolder: '選擇輸入法（Shift+Space 依序切換：' + this._cycleHint() + '）',
+      placeHolder: '選擇輸入法（按兩下 Shift 切換中／英、Ctrl+Shift+Space 切換輸入法）',
     });
     if (!pick) return;
-    await this.enqueue(() => (pick.id === 'off' ? this._disable() : this._switchScheme(pick.id)));
+    await this.enqueue(() => {
+      if (pick.id === 'off') return this._disable();
+      if (pick.id === 'width') return this._toggleWidth();
+      return this._switchScheme(pick.id);
+    });
   }
 
   async _clearLearning() {
@@ -252,25 +383,57 @@ class ImeController {
   // ---------------------------------------------------------------------------
   async _onType(args) {
     const text = args && typeof args.text === 'string' ? args.text : '';
-    const s = this.scheme;
     const editor = vscode.window.activeTextEditor;
-    if (!this.enabled || !s || !editor) return vscode.commands.executeCommand('default:type', args);
+    if (!editor) return vscode.commands.executeCommand('default:type', args);
 
-    if (text === '\n' || text === '\r\n') {
-      if (s.isComposing()) return this._onKey('Enter');
+    if (!this.enabled) {
+      // 英文模式：全形時把英數字與符號轉成全形
+      if (this.fullWidth && /^[\x20-\x7e]+$/.test(text)) return this._insert(fullWidthText(text), false);
       return vscode.commands.executeCommand('default:type', args);
     }
+    const s = this.scheme;
+    if (!s) return vscode.commands.executeCommand('default:type', args);
+
+    if (text === '\n' || text === '\r\n') {
+      if (this._composing()) return this._onKey('Enter');
+      return vscode.commands.executeCommand('default:type', args);
+    }
+    const keys = toKeystrokes(text);
+    if (keys !== null && keys !== text) {
+      // 系統輸入法（Windows 微軟注音在中文模式）送來的注音符號：換回按鍵
+      if (!this._warnedOsIme) {
+        this._warnedOsIme = true;
+        this._flash('$(info) Windows 的輸入法目前在中文模式，建議切換成英文；本擴充功能會自動處理');
+      }
+      for (const ch of keys) await this._onType({ text: ch });
+      return;
+    }
+    if ([...text].length !== 1 && keys !== null) {
+      // VSCode 忙碌時可能把連續的按鍵合併成一次 type 送來，逐字交給輸入法處理
+      for (const ch of text) await this._onType({ text: ch });
+      return;
+    }
     if ([...text].length !== 1) {
-      // 多個字元（例如其他擴充功能呼叫 type）：先送出組字內容，再原樣輸入
+      // 其他多個字元（例如其他擴充功能送來的中文）：先送出組字內容，再原樣輸入
+      this.special.cancel();
       if (s.isComposing()) await this._insert(s.flush());
       await vscode.commands.executeCommand('default:type', args);
       this._afterChange();
       return;
     }
-    const wasComposing = s.isComposing();
-    const res = s.handle({ kind: 'char', ch: text, lastChar: this._lastChar(editor) });
-    await this._apply(res, null);
-    if (!wasComposing && s.isComposing()) {
+
+    const wasComposing = this._composing();
+    if (this.special.active) {
+      await this._apply(this.special.handle({ kind: 'char', ch: text }), null, false);
+    } else if (text === '`' && !s.hasWindow()) {
+      // ` 開頭的特殊輸入（全形符號、Unicode、Big5）
+      if (s.isComposing()) await this._insert(s.flush());
+      this.special.start();
+      this._afterChange();
+    } else {
+      await this._apply(s.handle({ kind: 'char', ch: text, lastChar: this._lastChar(editor) }), null);
+    }
+    if (!wasComposing && this._composing()) {
       // 組字不會修改文件，VSCode 會把該分頁視為未編輯（預覽分頁或空白的未命名檔）而在開啟其他檔案時直接關閉；
       // 比照一般打字，開始組字時固定分頁
       try {
@@ -282,22 +445,39 @@ class ImeController {
   }
 
   async _onKey(name) {
+    if (this.enabled && this.special.active) {
+      if (name === 'Escape' || name === 'Backspace' || name === 'Enter') {
+        await this._apply(this.special.handle({ kind: 'key', name }), null, false);
+        return;
+      }
+      this.special.cancel();
+      this._afterChange();
+    }
     const s = this.scheme;
     if (!this._composing()) return this._runDefault(name);
+    if (name === 'Paste') {
+      // 組字中貼上：與一般輸入法相同，先送出組字內容再貼上
+      await this._commitPending(false);
+      await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
+      this._afterChange();
+      return;
+    }
     await this._apply(s.handle({ kind: 'key', name }), name);
+    if (s.cand && s.cand.expanded && !this.picker) this._openTablePicker(s);
   }
 
   async _onRaw(text) {
     const s = this.scheme;
-    const pre = s && s.isComposing() ? s.flush() : '';
+    this.special.cancel();
+    const pre = this.enabled && s && s.isComposing() ? s.flush() : '';
     await this._insert(pre + text);
     this._afterChange();
   }
 
-  async _apply(res, keyName) {
-    if (res.bell) vscode.window.setStatusBarMessage('$(info) ' + res.bell, 2500);
+  async _apply(res, keyName, convert = true) {
+    if (res.bell) this._flash('$(info) ' + res.bell);
+    if (res.commit) await this._insert(res.commit, convert);
     if (res.passthrough && keyName) await this._runDefault(keyName);
-    if (res.commit) await this._insert(res.commit);
     this._afterChange();
   }
 
@@ -307,16 +487,84 @@ class ImeController {
     return undefined;
   }
 
-  async _insert(text) {
+  /** 插入文字；全形模式下把英數字與符號轉成全形 */
+  async _insert(text, convert = true) {
     if (!text) return;
-    await vscode.commands.executeCommand('default:type', { text });
+    if (convert && this.fullWidth) text = fullWidthText(text);
+    await this._selfEdit(() => vscode.commands.executeCommand('default:type', { text }));
+  }
+
+  /** 標記「本擴充功能自己修改文件」，期間（含稍後送達的游標事件）不當成使用者移動游標 */
+  async _selfEdit(fn) {
+    this._selfEditing = (this._selfEditing || 0) + 1;
+    try {
+      return await fn();
+    } finally {
+      setTimeout(() => this._selfEditing--, 150);
+    }
   }
 
   async _commitPending(raw) {
+    this.special.cancel();
     const s = this.scheme;
     if (!s || !s.isComposing()) return;
     const text = raw && typeof s.flushRaw === 'function' ? s.flushRaw() : s.flush();
     await this._insert(text);
+  }
+
+  /**
+   * 表格檢視（Tab／→）：VSCode 無法在游標旁顯示多列的視窗，
+   * 改用清單選單顯示全部候選字（可用方向鍵或輸入文字篩選）
+   */
+  _openTablePicker(s) {
+    const qp = vscode.window.createQuickPick();
+    this.picker = qp;
+    const items = s.cand.items.map((it, i) => ({
+      label: it.text,
+      description: it.reading ? '注音' : '',
+      index: i,
+    }));
+    qp.items = items;
+    qp.placeholder = '選擇候選字（↑↓ 移動、Enter 選取、輸入文字篩選、Esc 取消）';
+    let accepted = null;
+    qp.onDidAccept(() => {
+      accepted = qp.activeItems[0] || qp.selectedItems[0] || null;
+      qp.hide();
+    });
+    qp.onDidHide(() => {
+      this.picker = null;
+      qp.dispose();
+      this.enqueue(async () => {
+        // 舊版 VSCode 關閉清單後不一定會把焦點還給編輯器，之後送出的文字會打不進去
+        await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+        if (s.cand) s.cand.expanded = false;
+        if (accepted && s === this.scheme) await this._apply(s.selectAt(accepted.index), null);
+        else this._afterChange();
+      });
+    });
+    qp.show();
+    // 舊版 VSCode 在顯示前設定的反白項目會被忽略，所以顯示後再設定
+    qp.activeItems = [items[s.cand.index]];
+  }
+
+  /** 游標被移到別處時，在原本的位置送出組字內容 */
+  async _commitAtRendered() {
+    const s = this.scheme;
+    const ed = this.renderedEditor;
+    if (!ed || !s || !this._composing()) return;
+    const selections = this.renderedSelections;
+    const cur = ed.selections;
+    if (selections.length === cur.length && selections.every((sel, i) => sel.isEqual(cur[i]))) return;
+    this.special.cancel();
+    let text = s.isComposing() ? s.flush() : '';
+    if (this.fullWidth) text = fullWidthText(text);
+    if (text && !ed.document.isClosed) {
+      const we = new vscode.WorkspaceEdit();
+      for (const sel of selections) we.replace(ed.document.uri, sel, text);
+      await this._selfEdit(() => vscode.workspace.applyEdit(we));
+    }
+    this._clearRender();
+    this._afterChange();
   }
 
   /** 切換到別的編輯器時，把未送出的組字內容送回原本的位置 */
@@ -326,12 +574,14 @@ class ImeController {
     if (prev && prev !== editor) {
       const selections = this.renderedSelections;
       this._clearRender();
+      this.special.cancel();
       if (s && s.isComposing()) {
-        const text = s.flush();
+        let text = s.flush();
+        if (this.fullWidth) text = fullWidthText(text);
         if (text && !prev.document.isClosed) {
           const we = new vscode.WorkspaceEdit();
           for (const sel of selections) we.replace(prev.document.uri, sel, text);
-          await vscode.workspace.applyEdit(we);
+          await this._selfEdit(() => vscode.workspace.applyEdit(we));
         }
       }
     }
@@ -370,24 +620,18 @@ class ImeController {
     if (this.renderedEditor && this.renderedEditor !== active) return;
     const editor = active;
     if (!editor) return;
-    const v = this.scheme.view();
+    const v = this.special.active ? this.special.view() : this.scheme.view();
     let pre = v.preedit;
     if (v.caret !== null && v.caret !== undefined) pre = pre.slice(0, v.caret) + CARET + pre.slice(v.caret);
 
     // 狀態列寬度有限，只放候選字（組字文字已顯示在游標旁）
     if (this.options.statusBar && v.candidates) {
-      const c = v.candidates;
-      let text = c.items.map((t, i) => (i === c.highlight ? '▶' : '') + (i + 1) + '.' + t).join(' ');
-      if (c.pageCount > 1) text += `  ${c.page + 1}/${c.pageCount}`;
-      this.candStatus.text = '$(list-ordered) ' + text.replace(/\$\(/g, '$​(');
+      this.candStatus.text = '$(list-ordered) ' + candidateText(v.candidates, ' ').replace(/\$\(/g, '$​(');
       this.candStatus.tooltip = '組字：' + pre;
       this.candStatus.show();
     } else this.candStatus.hide();
 
-    if (!this.options.inline) {
-      // 只在狀態列顯示候選字時，行內仍顯示組字文字
-      v.candidates = null;
-    }
+    const cands = this.options.inline ? v.candidates : null;
     const preeditStyle = {
       contentText: spaces(pre) || NBSP,
       textDecoration: 'underline',
@@ -396,9 +640,9 @@ class ImeController {
     };
     const decorations = editor.selections.map((sel, idx) => {
       const renderOptions = { before: preeditStyle };
-      if (idx === 0 && v.candidates) {
+      if (idx === 0 && cands) {
         renderOptions.after = {
-          contentText: formatCandidates(v.candidates),
+          contentText: spaces(NBSP + candidateText(cands, NBSP + NBSP) + NBSP),
           color: new vscode.ThemeColor('editorSuggestWidget.foreground'),
           backgroundColor: new vscode.ThemeColor('editorSuggestWidget.background'),
           border: '1px solid',
@@ -413,12 +657,19 @@ class ImeController {
     this.renderedSelections = editor.selections.map((s) => new vscode.Selection(s.anchor, s.active));
   }
 
-  _updateStatus() {
+  _modeLabel() {
     const label = SCHEMES[this.schemeId] ? SCHEMES[this.schemeId].label : '';
-    this.status.text = this.enabled ? `$(keyboard) 中·${label}` : '$(keyboard) 英';
+    return (this.enabled ? `中·${label}` : '英') + (this.fullWidth ? '·全形' : '');
+  }
+
+  _updateStatus() {
+    this.status.text = '$(keyboard) ' + this._modeLabel();
     this.status.tooltip =
-      (this.enabled ? `中文輸入法：${label}` : '中文輸入法：關閉（英文）') +
-      `\nShift+Space 依序切換：${this._cycleHint()}\n點此選擇輸入法`;
+      '中文輸入法：' + this._modeLabel() +
+      '\n按兩下 Shift：切換中／英' +
+      '\nShift+Space：切換全形／半形' +
+      '\nCtrl+Shift+Space：切換輸入法（' + this._schemeOrder().map((id) => SCHEMES[id].label).join('→') + '）' +
+      '\n點此選擇輸入法';
   }
 
   _syncContext() {
@@ -449,6 +700,7 @@ class ImeController {
       this.context.globalState.update('chineseIme.userModel', this.user.data);
     }
     if (this.typeOverride) this.typeOverride.dispose();
+    if (this.picker) this.picker.dispose();
     this.decoration.dispose();
     this.status.dispose();
     this.candStatus.dispose();

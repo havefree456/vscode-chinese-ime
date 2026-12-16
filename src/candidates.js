@@ -1,11 +1,20 @@
 'use strict';
 
-/** 分頁候選字清單 */
+const EXPANDED_ROWS = 5;
+
+/** 分頁候選字清單（可展開成表格檢視，與微軟注音相同） */
 class CandidateList {
-  constructor(items, pageSize) {
+  /**
+   * @param {Array<{text:string}>} items
+   * @param {number} pageSize
+   * @param {'normal'|'assoc'} kind normal：轉換候選字；assoc：關聯詞
+   */
+  constructor(items, pageSize, kind = 'normal') {
     this.items = items;
     this.pageSize = Math.max(1, pageSize | 0);
     this.index = 0;
+    this.expanded = false;
+    this.kind = kind;
   }
 
   get length() {
@@ -46,6 +55,13 @@ class CandidateList {
     this.index = (((this.index + delta) % n) + n) % n;
   }
 
+  /** 表格檢視中上下移動一列（一頁） */
+  moveRow(delta) {
+    const n = this.items.length;
+    if (!n) return;
+    this.index = Math.min(n - 1, Math.max(0, this.index + delta * this.pageSize));
+  }
+
   nextPage() {
     const pc = this.pageCount;
     if (pc <= 1) return;
@@ -59,12 +75,22 @@ class CandidateList {
   }
 
   view() {
-    return {
+    const v = {
       items: this.pageItems().map((i) => i.text),
       highlight: this.highlight,
       page: this.page,
       pageCount: this.pageCount,
+      expanded: this.expanded,
+      kind: this.kind,
     };
+    if (this.expanded) {
+      v.rows = [];
+      for (let p = this.page; p < Math.min(this.pageCount, this.page + EXPANDED_ROWS); p++) {
+        const s = p * this.pageSize;
+        v.rows.push(this.items.slice(s, s + this.pageSize).map((i) => i.text));
+      }
+    }
+    return v;
   }
 }
 

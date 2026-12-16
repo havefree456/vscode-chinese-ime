@@ -112,7 +112,8 @@ test('注音：Backspace、Esc 與標點', async () => {
   assert.equal(s.isComposing(), false);
   assert.equal(type(s, 'su3cl3<'), '你好，');
   assert.equal(type(s, '{Backspace}'), '<Backspace>', '沒有組字時 Backspace 應交回編輯器');
-  assert.equal(type(s, 'A'), 'A');
+  assert.equal(type(s, 'A'), '', '大寫字母也當成注音鍵（ㄇ），不輸出英文');
+  type(s, '{Escape}');
 });
 
 test('注音：游標移動後修改中間的字', async () => {
@@ -153,12 +154,12 @@ test('拼音：基本輸入', async () => {
   assert.equal(type(s, 'jintiantianqihenhao '), '今天天氣很好');
 });
 
-test('拼音：分段選字、Enter 送出英文、標點', async () => {
+test('拼音：分段選字、Enter 送出中文、標點', async () => {
   const s = await make('pinyin');
   type(s, 'zhongwen');
   const v = s.view();
   assert.equal(v.candidates.items[0], '中文');
-  assert.equal(type(s, '{Enter}'), 'zhongwen');
+  assert.equal(type(s, '{Enter}'), '中文');
   // 只選第一個字，剩下的繼續轉換
   type(s, 'zhongwen');
   const idx = s.cand.items.findIndex((i) => i.count === 1 && i.text === '中');
@@ -208,6 +209,182 @@ test('中文標點：Shift+/ Shift+; Shift+1 在三種輸入法都輸出全形',
   assert.equal(type(await make('zhuyin'), '5j/ ?'), '中？');
   assert.equal(type(await make('pinyin'), 'nihao!'), '你好！');
   assert.equal(type(await make('cangjie'), 'hqi:'), '我：');
+});
+
+// ---------------------------------------------------------------------------
+// 比照微軟注音的操作
+// ---------------------------------------------------------------------------
+test('微軟注音：Esc 清除整個組字區', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ jp6su');
+  assert.ok(s.isComposing());
+  type(s, '{Escape}');
+  assert.equal(s.isComposing(), false);
+});
+
+test('微軟注音：候選窗 ↓↑ 移動、Enter 選字', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ {Down}');
+  const v = s.view().candidates;
+  assert.equal(v.highlight, 0);
+  type(s, '{Down}{Down}');
+  assert.equal(s.view().candidates.highlight, 2);
+  type(s, '{Up}');
+  assert.equal(s.view().candidates.highlight, 1);
+  type(s, '{Enter}');
+  assert.equal(s.view().candidates, null);
+  assert.equal(type(s, '{Enter}'), v.items[1]);
+});
+
+test('微軟注音：空白鍵換頁、最後一個候選為注音本身', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/  ');
+  assert.equal(s.view().candidates.page, 0);
+  type(s, ' ');
+  assert.equal(s.view().candidates.page, 1);
+  assert.equal(s.cand.items[s.cand.items.length - 1].text, 'ㄓㄨㄥ');
+  s.cand.index = s.cand.items.length - 1;
+  assert.equal(type(s, '{Enter}{Enter}'), 'ㄓㄨㄥ');
+});
+
+test('微軟注音：↑ 不開視窗直接換字，送出後才學習', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ ');
+  const items = s._candidateItems().map((i) => i.text);
+  type(s, '{Up}');
+  assert.equal(s.view().candidates, null);
+  assert.equal(s.view().preedit, items[1]);
+  type(s, '{Up}');
+  assert.equal(s.view().preedit, items[2]);
+  assert.equal(type(s, '{Enter}'), items[2]);
+  type(s, '5j/ ');
+  assert.equal(s.view().preedit, items[2]);
+  type(s, '{Escape}');
+});
+
+test('微軟注音：候選字為游標後的字，選字後游標前進', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ jp6{Home}{Down}');
+  const items = s.cand.items;
+  assert.deepEqual([items[0].start, items[0].end, items[0].text], [0, 2, '中文']);
+  s.cand.index = items.findIndex((it) => it.text === '終' && it.end === 1);
+  type(s, '{Enter}');
+  assert.equal(s.cursor, 1);
+  assert.equal(s.view().preedit, '終文');
+});
+
+test('微軟注音：Tab 展開成表格', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ {Down}{Tab}');
+  const v = s.view().candidates;
+  assert.ok(v.expanded);
+  assert.ok(v.rows.length > 1);
+  type(s, '{Down}');
+  assert.equal(s.cand.index, s.cand.pageSize);
+  // 清單選字
+  s.selectAt(1);
+  assert.equal(s.cand, null);
+});
+
+test('微軟注音：關聯詞（Shift+數字）', async () => {
+  const user = new UserModel();
+  await make('zhuyin');
+  const s = engine.create('zhuyin', user, { ...options, associated: true });
+  type(s, 'cl3{Down}');
+  s.cand.index = s.cand.items.findIndex((it) => it.text === '好');
+  type(s, '{Enter}');
+  assert.equal(s.view().candidates.kind, 'assoc');
+  const first = s.assoc.items[0];
+  type(s, '!');
+  assert.equal(s.view().candidates, null);
+  assert.equal(s.view().preedit, first.phrase);
+  assert.equal(type(s, '{Enter}'), first.phrase);
+});
+
+test('微軟注音：關聯詞預設關閉', async () => {
+  const s = await make('zhuyin');
+  type(s, 'cl3{Down}{Enter}');
+  assert.equal(s.view().candidates, null);
+});
+
+test('` 特殊輸入：全形符號、Unicode、Big5', async () => {
+  await make('zhuyin');
+  const { SpecialInput } = require('../src/special');
+  const sp = new SpecialInput((code) => engine.big5Lookup(code));
+  const run = (keys) => {
+    sp.start();
+    let out = '';
+    const re = /\{(\w+)\}|([\s\S])/g;
+    let m;
+    while ((m = re.exec(keys))) {
+      const r = sp.handle(m[1] ? { kind: 'key', name: m[1] } : { kind: 'char', ch: m[2] });
+      if (r.commit) out += r.commit;
+      if (r.bell) out += '<bell>';
+    }
+    return [out, sp.active];
+  };
+  assert.deepEqual(run(','), ['，', false]);
+  assert.deepEqual(run('?'), ['？', false]);
+  assert.deepEqual(run('U4e00 '), ['一', false]);
+  assert.deepEqual(run('u1F600 '), ['😀', false]);
+  assert.deepEqual(run('BA440'), ['一', false]);
+  assert.deepEqual(run('ba44'), ['', true]);
+  sp.cancel();
+  assert.deepEqual(run('U4e01{Backspace}0{Enter}'), ['一', false]);
+  assert.deepEqual(run('{Escape}'), ['', false]);
+});
+
+test('全形轉換與 Ctrl 符號', () => {
+  const { fullWidthText, symbolFullWidth } = require('../src/punctuation');
+  assert.equal(fullWidthText('ab 1!'), 'ａｂ　１！');
+  assert.equal(fullWidthText('中a'), '中ａ');
+  assert.equal(symbolFullWidth(','), '，');
+  assert.equal(symbolFullWidth('.'), '。');
+  assert.equal(symbolFullWidth('?'), '？');
+  assert.equal(symbolFullWidth('('), '（');
+});
+
+test('拼音／倉頡：↑↓ 移動反白、←→ 換頁、Tab 先送出', async () => {
+  for (const id of ['pinyin', 'cangjie']) {
+    const s = await make(id);
+    type(s, id === 'pinyin' ? 'zhong' : 'a');
+    type(s, '{Down}{Down}');
+    assert.equal(s.cand.index, 2, id);
+    type(s, '{Up}');
+    assert.equal(s.cand.index, 1, id);
+    type(s, '{Right}');
+    assert.equal(s.cand.page, 1, id);
+    const r = s.handle({ kind: 'key', name: 'Tab' });
+    assert.ok(r.passthrough && r.commit, id);
+    assert.equal(s.isComposing(), false, id);
+  }
+});
+
+test('中文模式只輸入中文：Caps Lock／Shift 的大寫字母照樣轉成中文', async () => {
+  assert.equal(type(await make('zhuyin'), 'SU3CL3{Enter}'), '你好');
+  assert.equal(type(await make('zhuyin'), 'Su3Cl3{Enter}'), '你好');
+  assert.equal(type(await make('pinyin'), 'NIHAO '), '你好');
+  assert.equal(type(await make('pinyin'), 'NiHao{Enter}'), '你好');
+  assert.equal(type(await make('cangjie'), 'HQI '), '我');
+});
+
+test('拼音：不接受組不成拼音的字母', async () => {
+  const s = await make('pinyin');
+  for (const bad of ['i', 'u', 'v']) {
+    const r = s.handle({ kind: 'char', ch: bad, lastChar: '' });
+    assert.ok(r.bell, bad);
+    assert.equal(r.commit, undefined, bad);
+    assert.equal(s.isComposing(), false, bad);
+  }
+  type(s, 'ni');
+  const r = s.handle({ kind: 'char', ch: 'i', lastChar: '' });
+  assert.ok(r.bell);
+  assert.equal(s.raw, 'ni');
+  assert.equal(type(s, 'hao '), '你好');
+  // 簡拼與未打完的音節仍然可以
+  type(s, 'zgr');
+  assert.equal(s.raw, 'zgr');
+  type(s, '{Escape}');
 });
 
 test('整句轉換：walk 在缺字時仍可走完', () => {

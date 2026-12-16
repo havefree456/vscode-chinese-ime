@@ -65,21 +65,73 @@ class BopomofoDictionary {
     }
     this._cache = new Cache(20000);
     this._toneless = null;
+    this._assoc = null;
   }
 
   static loadSync(file) {
     return new BopomofoDictionary(fs.readFileSync(file, 'utf8'));
   }
 
-  get(reading) {
-    let list = this._cache.get(reading);
-    if (list) return list;
+  /** 讀音那一行未解析的欄位：[詞, 分數, 詞, 分數, ...] */
+  _rawParts(reading) {
     const off = this.index.get(reading);
-    if (off === undefined) return EMPTY;
+    if (off === undefined) return null;
     let end = this.text.indexOf('\n', off);
     if (end < 0) end = this.text.length;
     if (this.text.charCodeAt(end - 1) === 13) end--;
-    const parts = this.text.slice(off, end).split('\t');
+    return this.text.slice(off, end).split('\t');
+  }
+
+  /**
+   * 關聯詞：以 text（讀音 reading）開頭的較長詞，分數高到低。回傳 [[完整詞, 完整讀音]]
+   * 第一次呼叫時才建立索引。
+   */
+  associated(text, reading, limit = 100) {
+    if (!text) return [];
+    if (!this._assoc) this._buildAssoc();
+    const first = String.fromCodePoint(text.codePointAt(0));
+    const prefix = reading + '-';
+    const n = cpLen(text);
+    const out = [];
+    for (const [phrase, key] of this._assoc.get(first) || EMPTY) {
+      if (cpLen(phrase) > n && phrase.startsWith(text) && key.startsWith(prefix)) {
+        out.push([phrase, key]);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  _buildAssoc() {
+    const tmp = new Map();
+    for (const key of this.index.keys()) {
+      if (!key.includes('-')) continue;
+      const n = key.split('-').length;
+      const parts = this._rawParts(key);
+      for (let i = 0; i + 1 < parts.length; i += 2) {
+        const phrase = parts[i];
+        if (cpLen(phrase) !== n) continue; // 只收字數與音節數相同的詞，才能補上讀音
+        const first = String.fromCodePoint(phrase.codePointAt(0));
+        let list = tmp.get(first);
+        if (!list) tmp.set(first, (list = []));
+        list.push([Number(parts[i + 1]), phrase, key]);
+      }
+    }
+    this._assoc = new Map();
+    for (const [ch, list] of tmp) {
+      list.sort((a, b) => b[0] - a[0]);
+      this._assoc.set(
+        ch,
+        list.map(([, p, k]) => [p, k])
+      );
+    }
+  }
+
+  get(reading) {
+    let list = this._cache.get(reading);
+    if (list) return list;
+    const parts = this._rawParts(reading);
+    if (!parts) return EMPTY;
     list = [];
     for (let i = 0; i + 1 < parts.length; i += 2) list.push({ text: parts[i], score: Number(parts[i + 1]) });
     this._cache.set(reading, list);

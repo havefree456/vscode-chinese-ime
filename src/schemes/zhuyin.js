@@ -1,15 +1,25 @@
 'use strict';
 /**
- * 注音輸入（標準／大千鍵盤排列），整句智慧選字
+ * 注音輸入（標準／大千鍵盤排列），整句智慧選字，操作方式比照微軟注音
  *
  *  1ㄅ 2ㄉ 3ˇ 4ˋ 5ㄓ 6ˊ 7˙ 8ㄚ 9ㄞ 0ㄢ -ㄦ
  *  qㄆ wㄊ eㄍ rㄐ tㄔ yㄗ uㄧ iㄛ oㄟ pㄣ
  *  aㄇ sㄋ dㄎ fㄑ gㄕ hㄘ jㄨ kㄜ lㄠ ;ㄤ
  *  zㄈ xㄌ cㄏ vㄒ bㄖ nㄙ mㄩ ,ㄝ .ㄡ /ㄥ
  *  空白鍵：一聲
+ *
+ * 組字區：
+ *   ↓ 或 空白鍵（沒有注音符號時）  開啟候選字視窗
+ *   ↑                         不開視窗，直接換成下一個候選字
+ *   ← → Home End              移動游標；候選字是游標後面那個字（游標在最後時為最後一個字）
+ *   Enter                     送出；Esc 清除整個組字區
+ * 候選字視窗：
+ *   ↓ ↑ 移動、空白鍵／PageDown 下一頁、PageUp 上一頁、Tab 或 → 展開成表格、
+ *   數字鍵或 Enter 選字（選字後游標移到下一個字）、Esc 關閉；最後一個候選是注音本身
+ * 關聯詞（設定開啟時）：選字後顯示接續的詞，Shift + 數字選取、空白鍵下一頁
  */
 
-const { walk, applyPreference, topEntry, cpLen } = require('../dictionary');
+const { walk, applyPreference, topEntry } = require('../dictionary');
 const { CandidateList, lastCharOf } = require('../candidates');
 const { Punctuator } = require('../punctuation');
 
@@ -30,12 +40,13 @@ const TONES = { 6: 'ˊ', 3: 'ˇ', 4: 'ˋ', 7: '˙' };
 const INITIALS = 'ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ';
 const MEDIALS = 'ㄧㄨㄩ';
 const MAX_SPAN = 8;
+const SHIFT_DIGITS = '!@#$%^&*('; // 美式鍵盤的 Shift+1 … Shift+9
 
 class ZhuyinScheme {
   /**
    * @param {import('../dictionary').BopomofoDictionary} dict
    * @param {import('../dictionary').UserModel} user
-   * @param {{pageSize:number, fullWidth:boolean, maxSyllables:number}} options
+   * @param {{pageSize:number, fullWidth:boolean, maxSyllables:number, associated?:boolean}} options
    */
   constructor(dict, user, options) {
     this.dict = dict;
@@ -52,9 +63,10 @@ class ZhuyinScheme {
   reset() {
     this.syllables = [];
     this.cursor = 0;
-    this.pins = [];
+    this.pins = []; // [{start, end, text, learn}]：learn 為延後學習的 key（↑ 換字用）
     this.partial = { i: '', m: '', f: '' };
-    this.cand = null;
+    this.cand = null; // 轉換候選字視窗
+    this.assoc = null; // 關聯詞視窗
   }
 
   partialText() {
@@ -65,12 +77,33 @@ class ZhuyinScheme {
     return this.syllables.length > 0 || this.partialText() !== '';
   }
 
+  hasWindow() {
+    return this.cand !== null || this.assoc !== null;
+  }
+
   handle(input) {
     return input.kind === 'char' ? this._char(input.ch, input.lastChar) : this._key(input.name);
   }
 
   // -------------------------------------------------------------------------
   _char(ch, lastChar) {
+    // 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的注音鍵
+    if (/^[A-Z]$/.test(ch)) ch = ch.toLowerCase();
+
+    if (this.assoc) {
+      const k = SHIFT_DIGITS.indexOf(ch);
+      if (k >= 0) {
+        const item = this.assoc.pick(k);
+        if (item) this._selectAssoc(item);
+        return {};
+      }
+      if (ch === ' ') {
+        this.assoc.nextPage();
+        return {};
+      }
+      this.assoc = null; // 其他按鍵：關閉關聯詞並照常處理
+    }
+
     if (this.cand) {
       if (/^[1-9]$/.test(ch)) {
         const item = this.cand.pick(Number(ch) - 1);
@@ -102,7 +135,7 @@ class ZhuyinScheme {
         }
         return { commit: ' ' };
       }
-      return { bell: '請先輸入注音符號（要輸入數字請用數字鍵盤，或按 Shift+Space 切換英文）' };
+      return { bell: '請先輸入注音符號（要輸入數字請用數字鍵盤，或按兩下 Shift 切換英文）' };
     }
 
     // 其他字元（大寫英文、標點、符號）：先送出組字內容，再輸入該字元
@@ -114,24 +147,50 @@ class ZhuyinScheme {
   _key(name) {
     if (!this.isComposing()) return { passthrough: true };
 
-    if (this.cand) {
+    if (this.assoc) {
+      if (name === 'Escape') {
+        this.assoc = null;
+        return {};
+      }
+      if (name === 'PageDown') {
+        this.assoc.nextPage();
+        return {};
+      }
+      if (name === 'PageUp') {
+        this.assoc.prevPage();
+        return {};
+      }
+      this.assoc = null;
+    }
+
+    const c = this.cand;
+    if (c) {
       switch (name) {
-        case 'Left':
-          this.cand.move(-1);
-          return {};
-        case 'Right':
-          this.cand.move(1);
+        case 'Down':
+          if (c.expanded) c.moveRow(1);
+          else c.move(1);
           return {};
         case 'Up':
-        case 'PageUp':
-          this.cand.prevPage();
+          if (c.expanded) c.moveRow(-1);
+          else c.move(-1);
           return {};
-        case 'Down':
+        case 'Right':
+        case 'Tab':
+          if (c.expanded) c.move(1);
+          else c.expanded = true;
+          return {};
+        case 'Left':
+          if (c.expanded) c.move(-1);
+          else c.prevPage();
+          return {};
         case 'PageDown':
-          this.cand.nextPage();
+          c.nextPage();
+          return {};
+        case 'PageUp':
+          c.prevPage();
           return {};
         case 'Enter': {
-          const item = this.cand.current();
+          const item = c.current();
           if (item) this._select(item);
           return {};
         }
@@ -141,6 +200,7 @@ class ZhuyinScheme {
           return {};
         default:
           this.cand = null;
+          return this._key(name);
       }
     }
 
@@ -177,12 +237,16 @@ class ZhuyinScheme {
       case 'Down':
         if (!p && n) this._openCandidates();
         return {};
+      case 'Up':
+        if (!p && n) this._cycleCandidate();
+        return {};
       case 'Enter':
         return { commit: this.flush() };
       case 'Escape':
-        if (p) this.partial = { i: '', m: '', f: '' };
-        else this.reset();
+        this.reset(); // 微軟注音：Esc 清除整個組字區
         return {};
+      case 'Tab':
+        return { commit: this.flush(), passthrough: true };
       default:
         return {};
     }
@@ -200,6 +264,7 @@ class ZhuyinScheme {
     if (this.syllables.length > max) {
       const first = this._walk()[0];
       const k = first.end;
+      this._learnPins((p) => p.end <= k);
       this.syllables.splice(0, k);
       this.pins = this.pins
         .filter((p) => p.start >= k)
@@ -243,29 +308,108 @@ class ZhuyinScheme {
     return walk(this.syllables.length, (i, j) => this._lookup(i, j), MAX_SPAN) || [];
   }
 
-  _openCandidates() {
+  /** 候選字的目標：游標後面那個字；游標在最後時為最後一個字 */
+  _target() {
     const n = this.syllables.length;
-    const e = Math.min(n, Math.max(this.cursor, 1));
+    return this.cursor < n ? this.cursor : n - 1;
+  }
+
+  _candidateItems() {
+    const n = this.syllables.length;
+    if (!n) return [];
+    const spans = [];
+    if (this.cursor < n) {
+      // 游標在中間：從游標開始的詞（長的在前）
+      const s = this.cursor;
+      for (let len = Math.min(MAX_SPAN, n - s); len >= 1; len--) spans.push([s, s + len]);
+    } else {
+      // 游標在最後：以最後一個字結尾的詞（長的在前）
+      for (let len = Math.min(MAX_SPAN, n); len >= 1; len--) spans.push([n - len, n]);
+    }
     const items = [];
-    for (let len = Math.min(MAX_SPAN, e); len >= 1; len--) {
-      const s = e - len;
+    for (const [s, e] of spans) {
       const key = this.syllables.slice(s, e).join('-');
       const entries = applyPreference(this.dict.get(key), this.user.preferred(this._prefKey(key)));
       for (const en of entries) items.push({ text: en.text, start: s, end: e, key });
     }
+    // 最後一個候選字：注音本身
+    const t = this._target();
+    const reading = this.syllables[t];
+    if (!items.some((i) => i.text === reading && i.end - i.start === 1)) {
+      items.push({ text: reading, start: t, end: t + 1, key: reading, reading: true });
+    }
+    return items;
+  }
+
+  _openCandidates() {
+    const items = this._candidateItems();
     this.cand = items.length ? new CandidateList(items, this.options.pageSize) : null;
   }
 
-  _select(item) {
-    this.pins = this.pins.filter((p) => !(p.start < item.end && item.start < p.end));
-    this.pins.push({ start: item.start, end: item.end, text: item.text });
-    this.user.pick(this._prefKey(item.key), item.text);
+  _replacePin(start, end, text, learn = null) {
+    this.pins = this.pins.filter((p) => !(p.start < end && start < p.end));
+    this.pins.push({ start, end, text, learn });
+  }
+
+  /** 從候選窗選字 */
+  _select(item, advance = true) {
+    this._replacePin(item.start, item.end, item.text);
+    if (!item.reading) this.user.pick(this._prefKey(item.key), item.text);
     this.cand = null;
+    if (advance && this.cursor < this.syllables.length) this.cursor = item.end; // 選字後游標移到所選字詞後面
+    if (this.options.associated && !item.reading && item.end === this.syllables.length) this._openAssoc(item);
+  }
+
+  /** 表格檢視（清單）選取第 index 個候選字 */
+  selectAt(index) {
+    const item = this.cand && this.cand.items[index];
+    if (item) this._select(item);
+    return {};
+  }
+
+  /** ↑：不開候選窗，直接換成下一個候選字 */
+  _cycleCandidate() {
+    const items = this._candidateItems();
+    if (!items.length) return;
+    const t = this._target();
+    const current = this._walk().find((seg) => seg.start <= t && t < seg.end);
+    let idx = -1;
+    if (current) idx = items.findIndex((it) => it.start === current.start && it.end === current.end && it.text === current.text);
+    const next = items[(idx + 1) % items.length];
+    // 連按 ↑ 會經過很多候選字，送出時才學習最後選定的字
+    this._replacePin(next.start, next.end, next.text, next.reading ? null : this._prefKey(next.key));
+  }
+
+  _openAssoc(item) {
+    const nSel = item.end - item.start;
+    const items = this.dict.associated(item.text, item.key).map(([phrase, key]) => ({
+      text: phrase.slice(item.text.length),
+      phrase,
+      key,
+      start: item.start,
+      selEnd: item.end,
+      rest: key.split('-').slice(nSel),
+    }));
+    this.assoc = items.length ? new CandidateList(items, this.options.pageSize, 'assoc') : null;
+  }
+
+  _selectAssoc(item) {
+    const { start, selEnd, rest } = item;
+    rest.forEach((syl, k) => this._insertAt(selEnd + k, syl));
+    this._replacePin(start, selEnd + rest.length, item.phrase);
+    this.user.pick(this._prefKey(item.key), item.phrase);
+    if (this.cursor >= selEnd) this.cursor += rest.length;
+    this.assoc = null;
+  }
+
+  _learnPins(predicate = () => true) {
+    for (const p of this.pins) if (p.learn && predicate(p)) this.user.pick(p.learn, p.text);
   }
 
   /** 送出目前組字結果（整句轉換），並清空組字區 */
   flush() {
     const text = this._walk().map((s) => s.text).join('') + this.partialText();
+    this._learnPins();
     this.reset();
     return text;
   }
@@ -288,12 +432,13 @@ class ZhuyinScheme {
       }
     }
     const p = this.partialText();
+    const win = this.cand || this.assoc;
     return {
       preedit: before + p + after,
       caret: c === this.syllables.length ? null : (before + p).length,
-      candidates: this.cand ? this.cand.view() : null,
+      candidates: win ? win.view() : null,
     };
   }
 }
 
-module.exports = { ZhuyinScheme, LAYOUT, TONES, cpLen };
+module.exports = { ZhuyinScheme, LAYOUT, TONES };
