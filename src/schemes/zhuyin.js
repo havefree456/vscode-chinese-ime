@@ -371,11 +371,24 @@ class ZhuyinScheme {
   _cycleCandidate() {
     const items = this._candidateItems();
     if (!items.length) return;
+    const segs = this._walk();
     const t = this._target();
-    const current = this._walk().find((seg) => seg.start <= t && t < seg.end);
+    const current = segs.find((seg) => seg.start <= t && t < seg.end);
     let idx = -1;
     if (current) idx = items.findIndex((it) => it.start === current.start && it.end === current.end && it.text === current.text);
-    const next = items[(idx + 1) % items.length];
+    let next = items[(idx + 1) % items.length];
+    if (idx === -1) {
+      // 游標位於多字詞內部時，從候選清單挑出第一個會改變畫面的項目
+      const pos = [];
+      for (const seg of segs) {
+        const chars = [...seg.text];
+        if (chars.length === seg.end - seg.start) {
+          for (let k = 0; k < chars.length; k++) pos[seg.start + k] = chars[k];
+        }
+      }
+      const diff = items.find((it) => pos.slice(it.start, it.end).join('') !== it.text);
+      if (diff) next = diff;
+    }
     // 連按 ↑ 會經過很多候選字，送出時才學習最後選定的字
     this._replacePin(next.start, next.end, next.text, next.reading ? null : this._prefKey(next.key));
   }
@@ -406,15 +419,7 @@ class ZhuyinScheme {
     for (const p of this.pins) if (p.learn && predicate(p)) this.user.pick(p.learn, p.text);
   }
 
-  /** 送出目前組字結果（整句轉換），並清空組字區 */
-  flush() {
-    const text = this._walk().map((s) => s.text).join('') + this.partialText();
-    this._learnPins();
-    this.reset();
-    return text;
-  }
-
-  view() {
+  _splitText() {
     const segs = this._walk();
     const c = this.cursor;
     let before = '';
@@ -431,11 +436,23 @@ class ZhuyinScheme {
         } else before += s.text;
       }
     }
-    const p = this.partialText();
+    return { before, partial: this.partialText(), after };
+  }
+
+  /** 送出目前組字結果（整句轉換），並清空組字區 */
+  flush() {
+    const { before, partial, after } = this._splitText();
+    this._learnPins();
+    this.reset();
+    return before + partial + after;
+  }
+
+  view() {
+    const { before, partial, after } = this._splitText();
     const win = this.cand || this.assoc;
     return {
-      preedit: before + p + after,
-      caret: c === this.syllables.length ? null : (before + p).length,
+      preedit: before + partial + after,
+      caret: this.cursor === this.syllables.length ? null : (before + partial).length,
       candidates: win ? win.view() : null,
     };
   }

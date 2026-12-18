@@ -12,10 +12,10 @@
 
 ## 安裝（離線）
 
-把 `chinese-ime-1.3.0.vsix` 複製到 RHEL 機器上，然後擇一：
+把 `chinese-ime-1.3.1.vsix` 複製到 RHEL 機器上，然後擇一：
 
 ```bash
-code --install-extension chinese-ime-1.3.0.vsix
+code --install-extension chinese-ime-1.3.1.vsix
 ```
 
 或在 VSCode 中：擴充功能面板 → 右上角「⋯」→「從 VSIX 安裝…」。
@@ -144,7 +144,7 @@ code --install-extension chinese-ime-1.3.0.vsix
 | `↑` `↓` | 移動反白 |
 | `-` `=` / `←` `→` / `PageUp` `PageDown` | 換頁 |
 
-沒有完全符合的字碼時，會列出以目前字碼開頭的字，方便查碼。
+完全符合的字會排在最前面，其後會接續列出以目前字碼開頭的常用字（未滿五碼時），方便快速選字與查碼。
 
 ## 設定
 

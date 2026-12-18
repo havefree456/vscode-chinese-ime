@@ -391,3 +391,89 @@ test('整句轉換：walk 在缺字時仍可走完', () => {
   const segs = walk(3, (i, j) => (j - i === 1 ? { text: 'x', score: -1 } : null), 8);
   assert.equal(segs.length, 3);
 });
+
+test('注音：游標在中間且有未完成注音時送出保留原位置', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ jp6{Left}1');
+  assert.equal(s.view().preedit, '中ㄅ文');
+  assert.equal(s.view().caret, 2);
+  assert.equal(type(s, '{Enter}'), '中ㄅ文');
+  assert.equal(type(s, '5j/ jp6{Left}1<'), '中ㄅ文，');
+});
+
+test('注音：↑ 位於多字詞內部時首次按鍵即換字', async () => {
+  const s = await make('zhuyin');
+  type(s, 'rup wu0 wu0 fu4{Left}{Up}');
+  assert.notEqual(s.view().preedit, '今天天氣');
+  assert.equal(s.view().preedit, '今天天器');
+  type(s, '{Escape}');
+
+  type(s, 'rup wu0 wu0 fu4{Home}{Right}{Up}');
+  assert.notEqual(s.view().preedit, '今天天氣');
+  type(s, '{Escape}');
+});
+
+test('拼音：Enter 與標點採納反白候選字，不學習非詞庫整句鍵', async () => {
+  const user = new UserModel();
+  const s = await make('pinyin', user);
+  type(s, 'zhong{Down}{Down}');
+  assert.equal(s.cand.current().text, '重');
+  assert.equal(type(s, '{Enter}'), '重');
+  assert.equal(type(s, 'zhong{Enter}'), '重');
+
+  const s2 = await make('pinyin', new UserModel());
+  type(s2, 'zgr{Down}');
+  assert.equal(s2.cand.current().text, '這個人');
+  assert.equal(type(s2, '{Enter}'), '這個人');
+
+  type(s2, 'zhong{Down}{Down}');
+  assert.equal(type(s2, ','), '重，');
+
+  const s3 = await make('pinyin', new UserModel());
+  type(s3, 'nihao');
+  const idx = s3.cand.items.findIndex((it) => it.count === 1 && it.text === '妳');
+  assert.ok(idx >= 0);
+  s3.cand.index = idx;
+  assert.equal(type(s3, '{Enter}'), '妳好');
+
+  const uLearn = new UserModel();
+  const s4 = await make('pinyin', uLearn);
+  assert.equal(type(s4, 'jintiantianqihenhao '), '今天天氣很好');
+  assert.deepEqual(uLearn.data, {}, '非詞庫既有詞條不應寫入學習記錄');
+  assert.equal(type(s4, 'nihao '), '你好');
+  assert.deepEqual(uLearn.data["pinyin:ni'hao"], ['你好']);
+});
+
+test('注音：關聯詞不重複顯示同詞異音', async () => {
+  await make('zhuyin');
+  const s = engine.create('zhuyin', new UserModel(), { ...options, associated: true });
+  type(s, '1l {Down}{Enter}');
+  assert.ok(s.assoc);
+  const texts = s.assoc.items.map((it) => it.text);
+  assert.equal(new Set(texts).size, texts.length);
+
+  for (const key of engine.bopomofo.keys()) {
+    if (key.includes('-')) continue;
+    const entries = engine.bopomofo.get(key);
+    if (!entries.length) continue;
+    const assoc = engine.bopomofo.associated(entries[0].text, key, 20);
+    const phrases = assoc.map(([p]) => p);
+    assert.equal(new Set(phrases).size, phrases.length, `${entries[0].text} (${key}) 關聯詞重複`);
+  }
+});
+
+test('` 特殊輸入：未啟用與 Enter 邊界處理', async () => {
+  await make('zhuyin');
+  const { SpecialInput } = require('../src/special');
+  const sp = new SpecialInput((code) => engine.big5Lookup(code));
+  assert.deepEqual(sp.handle({ kind: 'key', name: 'Enter' }), {});
+  sp.start();
+  assert.deepEqual(sp.handle({ kind: 'key', name: 'Enter' }), { commit: '`' });
+  assert.equal(sp.active, false);
+  sp.start();
+  sp.handle({ kind: 'char', ch: 'B' });
+  sp.handle({ kind: 'char', ch: 'a' });
+  const r = sp.handle({ kind: 'key', name: 'Enter' });
+  assert.ok(r.bell);
+  assert.equal(sp.active, true);
+});

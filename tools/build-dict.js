@@ -185,6 +185,7 @@ function cook(dir, phraseFreq) {
 // ---------------------------------------------------------------------------
 function postprocess(lm, directiveFile) {
   let epsilon = 0.001;
+  let minEpsilon = epsilon;
   const asserts = [];
   const resort = (reading) => lm.get(reading).sort((a, b) => b[1] - a[1]);
   const scoreOf = (reading, value) => {
@@ -203,6 +204,7 @@ function postprocess(lm, directiveFile) {
     const cmd = el[0];
     if (cmd === 'epsilon') {
       epsilon = parseFloat(el[1]);
+      if (epsilon > 0) minEpsilon = Math.min(minEpsilon, epsilon);
     } else if (cmd === 'promote-over-single-syllables') {
       const [, value, reading] = el;
       const ours = scoreOf(reading, value);
@@ -239,7 +241,7 @@ function postprocess(lm, directiveFile) {
     }
   }
   console.log(`  後製：套用 ${applied} 條調整，收集 ${asserts.length} 條整句斷言`);
-  return asserts;
+  return { asserts, minEpsilon };
 }
 
 // ---------------------------------------------------------------------------
@@ -327,7 +329,8 @@ function main() {
 
   console.log('編譯注音詞庫…');
   const { lm, bpmfChars } = cook(args.mcbopomofo, phraseFreq);
-  const asserts = postprocess(lm, path.join(args.mcbopomofo, 'Postprocess.txt'));
+  const { asserts, minEpsilon } = postprocess(lm, path.join(args.mcbopomofo, 'Postprocess.txt'));
+  const decimals = Math.min(8, Math.max(4, Math.ceil(-Math.log10(minEpsilon)) + 1));
 
   const keys = [...lm.keys()].sort();
   let entries = 0;
@@ -335,7 +338,7 @@ function main() {
   for (const k of keys) {
     const list = lm.get(k);
     entries += list.length;
-    out.push(k + '\t' + list.map(([v, s]) => v + '\t' + Number(s.toFixed(4))).join('\t'));
+    out.push(k + '\t' + list.map(([v, s]) => v + '\t' + Number(s.toFixed(decimals))).join('\t'));
   }
   fs.writeFileSync(path.join(args.out, 'bopomofo.txt'), out.join('\n') + '\n');
   console.log(`  注音詞庫：${keys.length} 組讀音，${entries} 筆詞條`);

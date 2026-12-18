@@ -93,7 +93,7 @@ class PinyinScheme {
       }
       if (ch === '0') return {};
       const pre = this.flush();
-      const punct = this.options.fullWidth ? this.punct.convert(ch, lastCharOf(pre)) : null;
+      const punct = this.options.fullWidth ? this.punct.convert(ch, lastCharOf(pre) || lastChar) : null;
       return { commit: pre + (punct || ch) };
     }
 
@@ -221,8 +221,8 @@ class PinyinScheme {
     return list[0].score === max ? list[0] : { text: list[0].text, score: max };
   }
 
-  _sentence(n) {
-    const segs = walk(n, (i, j) => this._lookupTop(i, j), MAX_SPAN);
+  _sentence(n, start = 0) {
+    const segs = walk(n - start, (i, j) => this._lookupTop(start + i, start + j), MAX_SPAN);
     return segs ? segs.map((s) => s.text).join('') : null;
   }
 
@@ -230,19 +230,22 @@ class PinyinScheme {
     const n = this.segs.length;
     const items = [];
     const seen = new Set();
-    const add = (text, count) => {
+    const add = (text, count, inDict = true) => {
       const k = count + '|' + text;
       if (seen.has(k)) return;
       seen.add(k);
-      items.push({ text, count });
+      items.push({ text, count, inDict });
     };
     if (n >= 2) {
       const s = this._sentence(n);
-      if (s) add(s, n);
+      if (s) {
+        const direct = n <= MAX_SPAN && this._spanEntries(0, n).some((e) => e.text === s);
+        add(s, n, direct);
+      }
     }
     for (let len = Math.min(n, MAX_SPAN); len >= 1 && items.length < MAX_ITEMS; len--) {
       for (const e of this._spanEntries(0, len)) {
-        add(e.text, len);
+        add(e.text, len, true);
         if (items.length >= MAX_ITEMS) break;
       }
     }
@@ -252,7 +255,7 @@ class PinyinScheme {
   _select(item) {
     let end = this.segs[item.count - 1].end;
     while (this.raw[end] === "'") end++;
-    const pk = item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
+    const pk = item.inDict && item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
     if (pk) this.user.pick(pk, item.text);
     this.parts.push({ text: item.text, raw: this.raw.slice(0, end) });
     this.raw = this.raw.slice(end);
@@ -265,10 +268,23 @@ class PinyinScheme {
     return {};
   }
 
-  /** 送出整句轉換結果 */
+  /** 送出整句轉換結果（採納目前反白的候選項目，其餘音節繼續轉換） */
   flush() {
     let out = this.parts.map((p) => p.text).join('');
-    if (this.segs.length) out += this._sentence(this.segs.length) || this.raw;
+    const n = this.segs.length;
+    if (n > 0) {
+      const item = this.cand && this.cand.current();
+      if (item) {
+        const pk = item.inDict && item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
+        if (pk) this.user.pick(pk, item.text);
+        out += item.text;
+        if (item.count < n) {
+          out += this._sentence(n, item.count) || this.raw.slice(this.segs[item.count].start);
+        }
+      } else {
+        out += this._sentence(n) || this.raw;
+      }
+    }
     this.reset();
     return out;
   }

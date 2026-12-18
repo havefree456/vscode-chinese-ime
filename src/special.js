@@ -33,10 +33,16 @@ class SpecialInput {
 
   /** input: {kind:'char', ch} 或 {kind:'key', name}；回傳 {commit?, bell?} */
   handle(input) {
+    if (!this.active) return {};
     if (input.kind === 'key') {
       if (input.name === 'Escape') this.cancel();
       else if (input.name === 'Backspace') this.buf = this.buf.slice(0, -1) || null;
-      else if (input.name === 'Enter' && this.buf.startsWith('`U')) return this._finishUnicode();
+      else if (input.name === 'Enter') {
+        if (this.buf.startsWith('`U')) return this._finishUnicode();
+        if (this.buf.startsWith('`B')) return { bell: 'Big5 碼需要四位十六進位數字（按 Esc 取消）' };
+        this.cancel();
+        return { commit: '`' };
+      }
       return {};
     }
     const ch = input.ch;

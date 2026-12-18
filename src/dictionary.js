@@ -93,8 +93,10 @@ class BopomofoDictionary {
     const prefix = reading + '-';
     const n = cpLen(text);
     const out = [];
+    const seen = new Set();
     for (const [phrase, key] of this._assoc.get(first) || EMPTY) {
-      if (cpLen(phrase) > n && phrase.startsWith(text) && key.startsWith(prefix)) {
+      if (cpLen(phrase) > n && phrase.startsWith(text) && key.startsWith(prefix) && !seen.has(phrase)) {
+        seen.add(phrase);
         out.push([phrase, key]);
         if (out.length >= limit) break;
       }
