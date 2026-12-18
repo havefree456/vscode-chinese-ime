@@ -8,6 +8,9 @@
  *  1–9      選擇候選字
  *  - =      上一頁／下一頁
  *  Enter    送出轉換後的中文
+ *
+ * 組字區有內容時，數字鍵盤的數字、符號、切換成英文後打的英文依序放進組字區（還沒轉換的拼音先轉成中文），
+ * 按 Enter 才一起送出；切換成英文時，還沒轉換的拼音字母當成英文留在組字區。
  */
 
 const { walk, applyPreference } = require('../dictionary');
@@ -17,6 +20,7 @@ const { Punctuator } = require('../punctuation');
 const MAX_SPAN = 8;
 const MAX_COMBOS = 3000;
 const MAX_ITEMS = 600;
+const identity = (t) => t;
 
 class PinyinScheme {
   /**
@@ -40,7 +44,7 @@ class PinyinScheme {
 
   reset() {
     this.raw = '';
-    this.parts = [];
+    this.parts = []; // 組字區中已轉換的部分 [{text, raw}]；raw 為拼音字母，數字、英文、符號等原樣字元為 null
     this.segs = [];
     this.cand = null;
     this._cache = new Map();
@@ -69,7 +73,8 @@ class PinyinScheme {
       return {};
     }
 
-    if (this.isComposing()) {
+    if (this.raw) {
+      // 有還沒轉換的拼音（候選字視窗開著）：分隔、選字、翻頁
       if (ch === "'") {
         if (!this.raw.endsWith("'")) this.raw += "'";
         this._refresh();
@@ -92,24 +97,39 @@ class PinyinScheme {
         return {};
       }
       if (ch === '0') return {};
-      const pre = this.flush();
-      const punct = this.options.fullWidth ? this.punct.convert(ch, lastCharOf(pre) || lastChar) : null;
-      return { commit: pre + (punct || ch) };
+    } else if (this.parts.length && /^[0-9 ]$/.test(ch)) {
+      // 組字區只剩轉換好的字與數字、英文（沒有候選字）：數字與空白依序放進組字區
+      return this.insertLiteral(ch);
     }
 
-    const punct = this.options.fullWidth ? this.punct.convert(ch, lastChar) : null;
-    return { commit: punct || ch };
+    // 標點、符號：組字區有內容時（還沒轉換的拼音先轉成中文）依序放進組字區，否則直接輸入
+    this._freeze();
+    const composing = this.parts.length > 0;
+    const prev = composing ? lastCharOf(this.parts.map((p) => p.text).join('')) : '';
+    const punct = this.options.fullWidth ? this.punct.convert(ch, prev || lastChar) : null;
+    const sym = punct || ch;
+    if (composing) return this.insertLiteral(sym);
+    this.reset();
+    return { commit: sym };
   }
 
   _key(name) {
     if (!this.isComposing()) return { passthrough: true };
     switch (name) {
-      case 'Backspace':
-        if (this.raw) this.raw = this.raw.slice(0, -1);
-        if (!this.raw && this.parts.length) this.raw = this.parts.pop().raw;
+      case 'Backspace': {
+        const last = this.parts[this.parts.length - 1];
+        if (this.raw) {
+          this.raw = this.raw.slice(0, -1);
+          // 刪光拼音後，前面選好的字恢復成拼音
+          if (!this.raw && last && last.raw) this.raw = this.parts.pop().raw;
+        } else if (last) {
+          this.parts.pop();
+          if (last.raw) this.raw = last.raw; // 轉換好的字恢復成拼音；數字、英文直接刪除
+        }
         if (!this.raw && !this.parts.length) this.reset();
         else this._refresh();
         return {};
+      }
       case 'Enter':
         // 中文模式只輸入中文：Enter 送出轉換後的中文（不再送出英文字母）
         return { commit: this.flush() };
@@ -268,32 +288,53 @@ class PinyinScheme {
     return {};
   }
 
-  /** 送出整句轉換結果（採納目前反白的候選項目，其餘音節繼續轉換） */
-  flush() {
-    let out = this.parts.map((p) => p.text).join('');
+  /** 還沒轉換的拼音轉成中文（採納目前反白的候選項目，其餘音節繼續整句轉換） */
+  _convertRaw() {
     const n = this.segs.length;
-    if (n > 0) {
-      const item = this.cand && this.cand.current();
-      if (item) {
-        const pk = item.inDict && item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
-        if (pk) this.user.pick(pk, item.text);
-        out += item.text;
-        if (item.count < n) {
-          out += this._sentence(n, item.count) || this.raw.slice(this.segs[item.count].start);
-        }
-      } else {
-        out += this._sentence(n) || this.raw;
-      }
-    }
+    if (!n) return '';
+    const item = this.cand && this.cand.current();
+    if (!item) return this._sentence(n) || this.raw;
+    const pk = item.inDict && item.count <= MAX_SPAN ? this._prefKey(0, item.count) : null;
+    if (pk) this.user.pick(pk, item.text);
+    if (item.count >= n) return item.text;
+    return item.text + (this._sentence(n, item.count) || this.raw.slice(this.segs[item.count].start));
+  }
+
+  /** 送出整句轉換結果 */
+  flush() {
+    const out = this.parts.map((p) => p.text).join('') + this._convertRaw();
     this.reset();
     return out;
   }
 
-  /** 送出已選的中文 + 尚未轉換的英文字母 */
-  flushRaw() {
-    const out = this.parts.map((p) => p.text).join('') + this.raw;
-    this.reset();
-    return out;
+  /** 還沒轉換的拼音轉成中文，留在組字區（Backspace 可以恢復成拼音） */
+  _freeze() {
+    if (!this.raw) return;
+    const raw = this.raw;
+    const converted = this._convertRaw();
+    if (converted) this.parts.push({ text: converted, raw });
+    this.raw = '';
+    this._refresh();
+  }
+
+  /**
+   * 把數字、英文、符號依序放進組字區，按 Enter 才送出（還沒轉換的拼音先轉成中文）。
+   * 全形模式由 options.width 轉換。
+   */
+  insertLiteral(text) {
+    this._freeze();
+    const width = this.options.width || identity;
+    for (const ch of width(text)) this.parts.push({ text: ch, raw: null });
+    this._refresh();
+    return {};
+  }
+
+  /** 切換成英文：還沒轉換的拼音字母當成英文留在組字區（Backspace 一次刪一個字母） */
+  leaveChinese() {
+    const letters = this.raw.replace(/'/g, '');
+    this.raw = '';
+    if (letters) this.insertLiteral(letters);
+    else this._refresh();
   }
 
   view() {

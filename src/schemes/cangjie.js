@@ -165,6 +165,17 @@ class CangjieScheme {
     return item ? item.text : '';
   }
 
+  /** 數字等字元：倉頡選字後就送出，組字區只有字碼，所以先送出反白的字再輸入（查不到字的字碼捨棄） */
+  insertLiteral(text) {
+    const width = this.options.width || ((t) => t);
+    return { commit: this.flush() + width(text) };
+  }
+
+  /** 切換成英文：刪除沒打完的倉頡碼 */
+  leaveChinese() {
+    this.reset();
+  }
+
   view() {
     const pre = [...this.code].map((c) => (c === '*' ? '＊' : RADICALS[c.charCodeAt(0) - 97])).join('');
     return {

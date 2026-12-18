@@ -110,7 +110,8 @@ test('注音：Backspace、Esc 與標點', async () => {
   assert.equal(s.view().preedit, 'ㄓㄨ');
   type(s, '{Escape}');
   assert.equal(s.isComposing(), false);
-  assert.equal(type(s, 'su3cl3<'), '你好，');
+  assert.equal(type(s, 'su3cl3<'), '', '組字中的標點放進組字區');
+  assert.equal(type(s, '{Enter}'), '你好，');
   assert.equal(type(s, '{Backspace}'), '<Backspace>', '沒有組字時 Backspace 應交回編輯器');
   assert.equal(type(s, 'A'), '', '大寫字母也當成注音鍵（ㄇ），不輸出英文');
   type(s, '{Escape}');
@@ -171,7 +172,8 @@ test('拼音：分段選字、Enter 送出中文、標點', async () => {
   assert.equal(type(s, '{Backspace}{Backspace}{Backspace}'), '');
   assert.equal(s.view().preedit, 'zhong');
   type(s, '{Escape}');
-  assert.equal(type(s, 'nihao,'), '你好，');
+  assert.equal(type(s, 'nihao,'), '', '組字中的標點放進組字區');
+  assert.equal(type(s, '{Enter}'), '你好，');
   assert.equal(type(s, '3.14'), '3.14');
 });
 
@@ -205,9 +207,9 @@ test('中文標點：Shift+/ Shift+; Shift+1 在三種輸入法都輸出全形',
     assert.equal(type(s, ':'), '：', id + ' :');
     assert.equal(type(s, '!'), '！', id + ' !');
   }
-  // 組字中按下：先送出組字內容
-  assert.equal(type(await make('zhuyin'), '5j/ ?'), '中？');
-  assert.equal(type(await make('pinyin'), 'nihao!'), '你好！');
+  // 組字中按下：放進組字區，Enter 才送出（倉頡選字就送出，組字區只有字碼，所以直接送出）
+  assert.equal(type(await make('zhuyin'), '5j/ ?{Enter}'), '中？');
+  assert.equal(type(await make('pinyin'), 'nihao!{Enter}'), '你好！');
   assert.equal(type(await make('cangjie'), 'hqi:'), '我：');
 });
 
@@ -398,7 +400,10 @@ test('注音：游標在中間且有未完成注音時送出保留原位置', as
   assert.equal(s.view().preedit, '中ㄅ文');
   assert.equal(s.view().caret, 2);
   assert.equal(type(s, '{Enter}'), '中ㄅ文');
-  assert.equal(type(s, '5j/ jp6{Left}1<'), '中ㄅ文，');
+  // 打符號時，沒打完的注音直接刪除，符號放在組字區的游標處（比照微軟注音）
+  assert.equal(type(s, '5j/ jp6{Left}1<'), '');
+  assert.equal(s.view().preedit, '中，文');
+  assert.equal(type(s, '{Enter}'), '中，文');
 });
 
 test('注音：↑ 位於多字詞內部時首次按鍵即換字', async () => {
@@ -427,7 +432,7 @@ test('拼音：Enter 與標點採納反白候選字，不學習非詞庫整句�
   assert.equal(type(s2, '{Enter}'), '這個人');
 
   type(s2, 'zhong{Down}{Down}');
-  assert.equal(type(s2, ','), '重，');
+  assert.equal(type(s2, ',{Enter}'), '重，');
 
   const s3 = await make('pinyin', new UserModel());
   type(s3, 'nihao');
@@ -476,4 +481,141 @@ test('` 特殊輸入：未啟用與 Enter 邊界處理', async () => {
   const r = sp.handle({ kind: 'key', name: 'Enter' });
   assert.ok(r.bell);
   assert.equal(sp.active, true);
+});
+
+test('注音：數字、英文依序放進組字區，Enter 才送出；沒打完的注音刪除', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ jp6');
+  assert.deepEqual(s.insertLiteral('3'), {});
+  assert.equal(s.view().preedit, '中文3');
+  assert.equal(s.isComposing(), true);
+  assert.equal(type(s, 'su3'), '', '數字後面接著打的中文也留在組字區');
+  assert.equal(s.view().preedit, '中文3你');
+  assert.equal(type(s, '{Enter}'), '中文3你');
+
+  // 沒打完的注音在放進數字、英文時刪除
+  type(s, '5j/ jp6su');
+  assert.equal(s.view().preedit, '中文ㄋㄧ');
+  s.insertLiteral('3');
+  assert.equal(s.view().preedit, '中文3');
+  assert.equal(type(s, '{Enter}'), '中文3');
+
+  // 游標在中間時，插在游標處
+  type(s, '5j/ jp6{Left}');
+  s.insertLiteral('ab');
+  assert.equal(s.view().preedit, '中ab文');
+  assert.equal(type(s, '{Enter}'), '中ab文');
+});
+
+test('注音：組字區中的數字、英文沒有候選字，不影響其他字選字', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ ');
+  s.insertLiteral('3');
+  type(s, '{Down}');
+  assert.equal(s.cand, null, '數字沒有候選字');
+  type(s, '{Up}');
+  assert.equal(s.view().preedit, '中3');
+  assert.equal(type(s, ' '), '', '游標處是數字時，空白鍵當成空白放進組字區');
+  assert.equal(s.view().preedit, '中3 ');
+  type(s, '{Home}{Down}');
+  assert.ok(s.cand, '中文字仍可選字');
+  assert.equal(s.view().candidates.items[0], '中');
+  type(s, '{Escape}{Escape}');
+  assert.equal(s.isComposing(), false);
+
+  // Backspace 一次刪一個數字、英文
+  type(s, '5j/ ');
+  s.insertLiteral('ab');
+  type(s, '{Backspace}');
+  assert.equal(s.view().preedit, '中a');
+  assert.equal(type(s, '{Enter}'), '中a');
+});
+
+test('注音：切換成英文時刪除沒打完的注音，組好的字留在組字區；全形與長度上限', async () => {
+  const s = await make('zhuyin');
+  type(s, '5j/ jp6su');
+  s.leaveChinese();
+  assert.equal(s.view().preedit, '中文');
+  assert.equal(s.isComposing(), true);
+  s.insertLiteral('abc');
+  assert.equal(s.view().preedit, '中文abc');
+  assert.equal(type(s, '{Enter}'), '中文abc');
+
+  const fw = engine.create('zhuyin', new UserModel(), { ...options, width: (t) => t.replace(/[0-9]/g, (d) => String.fromCharCode(d.charCodeAt(0) + 0xfee0)) });
+  type(fw, '5j/ ');
+  fw.insertLiteral('3');
+  assert.equal(fw.view().preedit, '中３');
+
+  // 組字區超過上限時，自動送出最前面的詞
+  const lim = engine.create('zhuyin', new UserModel(), { ...options, maxSyllables: 4 });
+  type(lim, '5j/ jp6');
+  assert.deepEqual(lim.insertLiteral('12'), {});
+  assert.deepEqual(lim.insertLiteral('3'), { commit: '中文' });
+  assert.equal(lim.view().preedit, '123');
+});
+
+test('拼音：數字、英文依序放進組字區，Enter 才送出', async () => {
+  const s = await make('pinyin');
+  type(s, 'nihao');
+  s.insertLiteral('3');
+  assert.equal(s.view().preedit, '你好3', '還沒轉換的拼音先轉成中文');
+  assert.equal(s.view().candidates, null);
+  assert.equal(type(s, '5 '), '', '沒有候選字時，數字與空白也放進組字區');
+  assert.equal(s.view().preedit, '你好35 ');
+  // Backspace：數字、空白直接刪除，轉換好的字恢復成拼音
+  type(s, '{Backspace}{Backspace}{Backspace}');
+  assert.equal(s.view().preedit, '你好');
+  type(s, '{Backspace}');
+  assert.equal(s.view().preedit, "ni'hao");
+  s.insertLiteral('3');
+  assert.equal(type(s, '{Enter}'), '你好3');
+
+  // 數字後面接著打拼音：選完字一起送出
+  type(s, 'nihao');
+  s.insertLiteral('3');
+  assert.equal(type(s, 'zhongwen '), '你好3中文');
+});
+
+test('拼音：切換成英文時，還沒轉換的字母當成英文留在組字區', async () => {
+  const s = await make('pinyin');
+  type(s, 'zhongwen');
+  s.cand.index = s.cand.items.findIndex((i) => i.count === 1 && i.text === '中');
+  type(s, ' ');
+  assert.equal(s.view().preedit, '中wen');
+  s.leaveChinese();
+  assert.equal(s.view().preedit, '中wen');
+  assert.equal(s.view().candidates, null);
+  s.insertLiteral('!');
+  type(s, '{Backspace}{Backspace}');
+  assert.equal(s.view().preedit, '中we');
+  assert.equal(type(s, '{Enter}'), '中we');
+});
+
+test('倉頡：數字先送出反白的字，切換成英文時刪除沒打完的字碼', async () => {
+  const s = await make('cangjie');
+  type(s, 'hqi');
+  assert.deepEqual(s.insertLiteral('3'), { commit: '我3' });
+  assert.equal(s.isComposing(), false);
+  type(s, 'hq');
+  s.leaveChinese();
+  assert.equal(s.isComposing(), false);
+});
+
+test('符號放進組字區：數字後的 . , 保持半形；組字區空的時候直接輸出', async () => {
+  const zy = await make('zhuyin');
+  type(zy, '5j/ ');
+  zy.insertLiteral('3');
+  type(zy, '>'); // 注音模式的 Shift+. 一律是 。（. 是 ㄡ）
+  assert.equal(zy.view().preedit, '中3。');
+  assert.equal(type(zy, '{Enter}'), '中3。');
+  assert.equal(type(zy, '?'), '？', '組字區空的時候直接輸出');
+
+  const py = await make('pinyin');
+  type(py, 'nihao');
+  py.insertLiteral('3');
+  type(py, '.14,');
+  assert.equal(py.view().preedit, '你好3.14,', '數字後的 . , 保持半形');
+  type(py, '{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}');
+  assert.equal(py.view().preedit, '你好', 'Backspace 一次刪一個符號或數字');
+  assert.equal(type(py, '!{Enter}'), '你好！');
 });

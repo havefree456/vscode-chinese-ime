@@ -2,7 +2,7 @@
   "name": "chinese-ime",
   "displayName": "中文輸入法（注音／拼音／倉頡）",
   "description": "不需要系統中文輸入法，直接在 VSCode 編輯器內輸入繁體中文。支援注音（大千鍵盤，整句選字）、拼音、倉頡。詞庫內建、完全離線。",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {

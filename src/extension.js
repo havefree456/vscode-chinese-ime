@@ -64,6 +64,9 @@ const DEFAULT_ACTIONS = {
   Escape: null,
 };
 
+/** 英文模式下組字區還有內容時，按這些鍵先送出組字內容，再執行原本的動作 */
+const ENGLISH_COMMIT_KEYS = new Set(['Up', 'Down', 'PageUp', 'PageDown']);
+
 function cfg() {
   return vscode.workspace.getConfiguration('chineseIme');
 }
@@ -100,6 +103,8 @@ class ImeController {
     this.fullWidth = false;
     this.engine = new Engine(context.asAbsolutePath('data'));
     this.options = readOptions();
+    // 放進組字區的數字、英文：全形模式時轉成全形（畫面與送出的內容一致）
+    this.options.width = (t) => (this.fullWidth ? fullWidthText(t) : t);
     this.schemes = new Map();
     const saved = context.globalState.get('chineseIme.scheme');
     const def = cfg().get('defaultScheme', 'zhuyin');
@@ -184,9 +189,10 @@ class ImeController {
     return this.schemes.get(this.schemeId) || null;
   }
 
+  /** 組字區有內容（含切換成英文後留下的內容） */
   _composing() {
     const s = this.scheme;
-    return !!(this.enabled && ((s && s.isComposing()) || this.special.active));
+    return !!((s && s.isComposing()) || (this.enabled && this.special.active));
   }
 
   _flash(text) {
@@ -284,25 +290,17 @@ class ImeController {
     this._afterChange();
   }
 
+  /**
+   * 切換到英文（比照微軟注音）：沒打完的注音、倉頡碼直接刪除；已組好的字留在組字區，
+   * 之後打的英文依序放進組字區，按 Enter 才一起送出。拼音還沒轉換的字母當成英文留在組字區。
+   */
   async _disable() {
     if (!this.enabled) return;
-    await this._leaveComposition();
+    this.special.cancel();
+    if (this.scheme) this.scheme.leaveChinese();
     this.enabled = false;
     this._updateStatus();
     this._afterChange();
-  }
-
-  /**
-   * 切換到英文時的組字內容：
-   * 注音、倉頡直接刪除（尚未打完的注音／字碼沒有意義）；
-   * 拼音送出已選的中文與打過的英文字母（打錯模式時可以直接當英文用）。
-   */
-  async _leaveComposition() {
-    this.special.cancel();
-    const s = this.scheme;
-    if (!s || !s.isComposing()) return;
-    if (s.id === 'pinyin') await this._insert(s.flushRaw());
-    else s.reset();
   }
 
   /** 按兩下 Shift：切換中／英（切回中文時使用上次的輸入法） */
@@ -315,7 +313,7 @@ class ImeController {
   /** Shift+Space：切換全形／半形 */
   async _toggleWidth() {
     if (!this.fullWidth && !this._canIntercept()) return;
-    await this._commitPending(false);
+    await this._commitPending();
     this.fullWidth = !this.fullWidth;
     this._updateStatus();
     this._afterChange();
@@ -325,7 +323,7 @@ class ImeController {
   async _switchScheme(id) {
     if (!SCHEMES[id]) return;
     if (id !== this.schemeId) {
-      await this._commitPending(false);
+      await this._commitPending();
       if (!(await this._ensureScheme(id))) return;
       this.schemeId = id;
       this.context.globalState.update('chineseIme.scheme', id);
@@ -397,12 +395,13 @@ class ImeController {
     const editor = vscode.window.activeTextEditor;
     if (!editor) return vscode.commands.executeCommand('default:type', args);
 
+    const s = this.scheme;
     if (!this.enabled) {
+      if (s && s.isComposing()) return this._typeIntoComposition(s, args, text);
       // 英文模式：全形時把英數字與符號轉成全形
       if (this.fullWidth && /^[\x20-\x7e]+$/.test(text)) return this._insert(fullWidthText(text), false);
       return vscode.commands.executeCommand('default:type', args);
     }
-    const s = this.scheme;
     if (!s) return vscode.commands.executeCommand('default:type', args);
 
     if (text === '\n' || text === '\r\n') {
@@ -435,10 +434,10 @@ class ImeController {
 
     const wasComposing = this._composing();
     if (this.special.active) {
-      await this._apply(this.special.handle({ kind: 'char', ch: text }), null, false);
+      await this._applySpecial(this.special.handle({ kind: 'char', ch: text }));
     } else if (text === '`') {
-      // ` 開頭的特殊輸入（全形符號、Unicode、Big5）
-      if (s.isComposing()) await this._insert(s.flush());
+      // ` 開頭的特殊輸入（全形符號、Unicode、Big5）：刪除沒打完的注音，結果比照符號放進組字區
+      if (s.discardPartial) s.discardPartial();
       this.special.start();
       this._afterChange();
     } else {
@@ -455,10 +454,29 @@ class ImeController {
     }
   }
 
+  /**
+   * 英文模式下組字區還有切換前組好的字（比照微軟注音）：
+   * 打的英文、數字、符號依序放進組字區，按 Enter 才一起送出
+   */
+  async _typeIntoComposition(s, args, text) {
+    if (text === '\n' || text === '\r\n') return this._onKey('Enter');
+    const chars = [...text];
+    const printable = chars.length === 1 && text >= ' ' && text !== '\x7f';
+    if (printable || /^[\x20-\x7e]+$/.test(text)) {
+      // VSCode 忙碌時合併送來的多個按鍵逐字處理
+      for (const ch of chars) await this._apply(s.insertLiteral(ch), null);
+      return;
+    }
+    // 其他多個字元（例如其他擴充功能送來的文字）：先送出組字內容，再原樣輸入
+    await this._commitPending();
+    await vscode.commands.executeCommand('default:type', args);
+    this._afterChange();
+  }
+
   async _onKey(name) {
     if (this.enabled && this.special.active) {
       if (name === 'Escape' || name === 'Backspace' || name === 'Enter') {
-        await this._apply(this.special.handle({ kind: 'key', name }), null, false);
+        await this._applySpecial(this.special.handle({ kind: 'key', name }));
         return;
       }
       this.special.cancel();
@@ -468,10 +486,16 @@ class ImeController {
     if (!this._composing()) return this._runDefault(name);
     if (name === 'Paste') {
       // 組字中貼上：與一般輸入法相同，先送出組字內容再貼上
-      await this._commitPending(false);
+      await this._commitPending();
       await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
       this._afterChange();
       return;
+    }
+    if (!this.enabled && ENGLISH_COMMIT_KEYS.has(name)) {
+      // 英文模式不選字：↑↓ 等鍵先送出組字內容，再移動游標
+      await this._commitPending();
+      this._afterChange();
+      return this._runDefault(name);
     }
     await this._apply(s.handle({ kind: 'key', name }), name);
     if (s.cand && s.cand.expanded && !this.picker) this._openTablePicker(s);
@@ -479,14 +503,29 @@ class ImeController {
 
   async _onRaw(text) {
     if (this.enabled && this.special.active && /^[\x20-\x7e]$/.test(text)) {
-      await this._apply(this.special.handle({ kind: 'char', ch: text }), null, false);
+      await this._applySpecial(this.special.handle({ kind: 'char', ch: text }));
       return;
     }
     const s = this.scheme;
     this.special.cancel();
-    const pre = this.enabled && s && s.isComposing() ? s.flush() : '';
-    await this._insert(pre + text);
+    if (s && s.isComposing()) {
+      // 數字鍵盤、Ctrl + 符號：依序放進組字區，按 Enter 才送出（沒打完的注音刪除）
+      await this._apply(s.insertLiteral(text), null);
+      return;
+    }
+    await this._insert(text);
     this._afterChange();
+  }
+
+  /** ` 特殊輸入的結果：比照符號，組字區有內容時依序放進組字區，否則直接輸入（直接輸入時不做全形轉換） */
+  async _applySpecial(res) {
+    const s = this.scheme;
+    if (res.commit && s && s.isComposing()) {
+      if (res.bell) this._flash('$(info) ' + res.bell);
+      await this._apply(s.insertLiteral(res.commit), null);
+      return;
+    }
+    await this._apply(res, null, false);
   }
 
   async _apply(res, keyName, convert = true) {
@@ -523,12 +562,11 @@ class ImeController {
     }
   }
 
-  async _commitPending(raw) {
+  async _commitPending() {
     this.special.cancel();
     const s = this.scheme;
     if (!s || !s.isComposing()) return;
-    const text = raw && typeof s.flushRaw === 'function' ? s.flushRaw() : s.flush();
-    await this._insert(text);
+    await this._insert(s.flush());
   }
 
   /**
@@ -635,6 +673,21 @@ class ImeController {
     this.candStatus.hide();
   }
 
+  /** 要顯示的組字內容；` 特殊輸入時，把輸入中的碼插在組字區的游標處（結果會放在那裡） */
+  _view() {
+    const s = this.scheme;
+    if (!this.special.active) return s.view();
+    const sv = this.special.view();
+    if (!s || !s.isComposing()) return sv;
+    const cv = s.view();
+    const at = cv.caret === null || cv.caret === undefined ? cv.preedit.length : cv.caret;
+    return {
+      preedit: cv.preedit.slice(0, at) + sv.preedit + cv.preedit.slice(at),
+      caret: at === cv.preedit.length ? null : at + sv.preedit.length,
+      candidates: null,
+    };
+  }
+
   _render() {
     const active = vscode.window.activeTextEditor;
     if (!this._composing()) {
@@ -647,7 +700,7 @@ class ImeController {
     if (this.renderedEditor && this.renderedEditor !== active) return;
     const editor = active;
     if (!editor) return;
-    const v = this.special.active ? this.special.view() : this.scheme.view();
+    const v = this._view();
     let pre = v.preedit;
     if (v.caret !== null && v.caret !== undefined) pre = pre.slice(0, v.caret) + CARET + pre.slice(v.caret);
 

@@ -17,6 +17,10 @@
  *   ↓ ↑ 移動、空白鍵／PageDown 下一頁、PageUp 上一頁、Tab 或 → 展開成表格、
  *   數字鍵或 Enter 選字（選字後游標移到下一個字）、Esc 關閉；最後一個候選是注音本身
  * 關聯詞（設定開啟時）：選字後顯示接續的詞，Shift + 數字選取、空白鍵下一頁
+ *
+ * 組字區中的數字、英文、符號（比照微軟注音）：
+ *   組字區有內容時，數字鍵盤的數字、符號、切換成英文後打的英文依序放進組字區（游標處），
+ *   按 Enter 才一起送出；放進去時，沒打完的注音直接刪除。組字區空的時候直接輸入。
  */
 
 const { walk, applyPreference, topEntry } = require('../dictionary');
@@ -41,6 +45,10 @@ const INITIALS = 'ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘ�
 const MEDIALS = 'ㄧㄨㄩ';
 const MAX_SPAN = 8;
 const SHIFT_DIGITS = '!@#$%^&*('; // 美式鍵盤的 Shift+1 … Shift+9
+const LIT = '\x1f'; // 組字區中原樣輸出的字元（數字、英文、符號）：以 LIT + 字元存放在 syllables 中
+
+const isLiteral = (syllable) => syllable.startsWith(LIT);
+const identity = (t) => t;
 
 class ZhuyinScheme {
   /**
@@ -131,6 +139,8 @@ class ZhuyinScheme {
       if (ch === ' ') {
         if (this.syllables.length) {
           this._openCandidates();
+          // 游標處是數字、英文等沒有候選字的字元：當成空白放進組字區
+          if (!this.cand) return this.insertLiteral(' ');
           return {};
         }
         return { commit: ' ' };
@@ -138,10 +148,13 @@ class ZhuyinScheme {
       return { bell: '請先輸入注音符號（要輸入數字請用數字鍵盤，或按兩下 Shift 切換英文）' };
     }
 
-    // 其他字元（大寫英文、標點、符號）：先送出組字內容，再輸入該字元
-    const pre = this.flush();
-    const punct = this.options.fullWidth ? this.punct.convert(ch, lastCharOf(pre) || lastChar) : null;
-    return { commit: pre + (punct || ch) };
+    // 其他字元（標點、符號）：沒打完的注音刪除；組字區有內容時依序放進組字區，否則直接輸入
+    this.discardPartial();
+    const composing = this.syllables.length > 0;
+    const prev = composing ? lastCharOf(this._splitText().before) : '';
+    const punct = this.options.fullWidth ? this.punct.convert(ch, prev || lastChar) : null;
+    const sym = punct || ch;
+    return composing ? this.insertLiteral(sym) : { commit: sym };
   }
 
   _key(name) {
@@ -258,8 +271,39 @@ class ZhuyinScheme {
     this._insertAt(this.cursor, reading);
     this.cursor++;
     this.partial = { i: '', m: '', f: '' };
+    return this._checkLimit();
+  }
 
-    // 組字區太長時，自動送出最前面的詞
+  /**
+   * 把數字、英文、符號依序放進組字區（游標處），按 Enter 才送出；沒打完的注音直接刪除（比照微軟注音）。
+   * 全形模式由 options.width 轉換。回傳 {commit?}：組字區太長時自動送出最前面的詞。
+   */
+  insertLiteral(text) {
+    this.discardPartial();
+    const width = this.options.width || identity;
+    let commit = '';
+    for (const ch of width(text)) {
+      this._insertAt(this.cursor, LIT + ch);
+      this.cursor++;
+      commit += this._checkLimit().commit || '';
+    }
+    return commit ? { commit } : {};
+  }
+
+  /** 刪除沒打完的注音（並關閉候選字、關聯詞視窗） */
+  discardPartial() {
+    this.partial = { i: '', m: '', f: '' };
+    this.cand = null;
+    this.assoc = null;
+  }
+
+  /** 切換成英文：刪除沒打完的注音，已組好的字留在組字區 */
+  leaveChinese() {
+    this.discardPartial();
+  }
+
+  /** 組字區太長時，自動送出最前面的詞 */
+  _checkLimit() {
     const max = Math.max(4, this.options.maxSyllables | 0);
     if (this.syllables.length > max) {
       const first = this._walk()[0];
@@ -294,6 +338,7 @@ class ZhuyinScheme {
   }
 
   _lookup(i, j) {
+    if (this._hasLiteral(i, j)) return j - i === 1 ? { text: this.syllables[i].slice(LIT.length), score: 0 } : null;
     for (const p of this.pins) {
       if (p.start === i && p.end === j) return { text: p.text, score: 0 };
       if (p.start < j && i < p.end) return null;
@@ -306,6 +351,11 @@ class ZhuyinScheme {
 
   _walk() {
     return walk(this.syllables.length, (i, j) => this._lookup(i, j), MAX_SPAN) || [];
+  }
+
+  _hasLiteral(i, j) {
+    for (let k = i; k < j; k++) if (isLiteral(this.syllables[k])) return true;
+    return false;
   }
 
   /** 候選字的目標：游標後面那個字；游標在最後時為最後一個字 */
@@ -328,6 +378,7 @@ class ZhuyinScheme {
     }
     const items = [];
     for (const [s, e] of spans) {
+      if (this._hasLiteral(s, e)) continue; // 數字、英文沒有候選字
       const key = this.syllables.slice(s, e).join('-');
       const entries = applyPreference(this.dict.get(key), this.user.preferred(this._prefKey(key)));
       for (const en of entries) items.push({ text: en.text, start: s, end: e, key });
@@ -335,6 +386,7 @@ class ZhuyinScheme {
     // 最後一個候選字：注音本身
     const t = this._target();
     const reading = this.syllables[t];
+    if (isLiteral(reading)) return items;
     if (!items.some((i) => i.text === reading && i.end - i.start === 1)) {
       items.push({ text: reading, start: t, end: t + 1, key: reading, reading: true });
     }

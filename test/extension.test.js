@@ -286,6 +286,8 @@ test('extension：拼音、倉頡、開窗注音組字中按 ` 皆可觸發特�
 
   await h.commands.get('chineseIme.usePinyin')();
   await h.typeText('nihao`,');
+  assert.equal(h.controller.scheme.view().preedit, '你好，', '特殊輸入的結果比照符號放進組字區');
+  await h.key('Enter');
   assert.equal(h.editor.document.getText(), '你好，');
   assert.equal(h.controller._composing(), false);
 
@@ -299,6 +301,8 @@ test('extension：拼音、倉頡、開窗注音組字中按 ` 皆可觸發特�
   await h.key('Down');
   assert.ok(h.controller.scheme.hasWindow());
   await h.typeText('`,');
+  assert.equal(h.controller.scheme.view().preedit, '中，');
+  await h.key('Enter');
   assert.equal(h.editor.document.getText(), '你好，我，中，');
   assert.equal(h.controller._composing(), false);
 });
@@ -449,4 +453,142 @@ test('extension：並發 compositionStart 具備防重入保護', async (t) => {
   await Promise.all([p1, p2]);
   assert.equal(blurCount, 1);
   assert.equal(h.controller._blurring, false);
+});
+
+test('extension：切換成英文後，組好的字留在組字區，英文接在後面，Enter 才送出', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  const toggle = h.commands.get('chineseIme.toggle');
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ jp6su'); // 中文 + 沒打完的 ㄋㄧ
+  await toggle();
+  assert.equal(h.controller.enabled, false);
+  assert.equal(h.controller._composing(), true, '英文模式下組字區仍有內容');
+  assert.equal(h.controller.scheme.view().preedit, '中文', '沒打完的注音被刪除');
+  await h.typeText('abc 12');
+  assert.equal(h.editor.document.getText(), '', 'Enter 之前不寫入文件');
+  assert.equal(h.controller.scheme.view().preedit, '中文abc 12');
+  await h.key('Backspace');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中文abc 1');
+  assert.equal(h.controller._composing(), false);
+
+  // 組字區空了之後，英文照常直接輸入
+  await h.typeText('xy');
+  assert.equal(h.editor.document.getText(), '中文abc 1xy');
+});
+
+test('extension：英文模式的組字區再切回中文可以繼續組字；↓ 先送出再移動游標', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  const toggle = h.commands.get('chineseIme.toggle');
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ ');
+  await toggle();
+  await h.typeText('ab');
+  await toggle();
+  assert.equal(h.controller.enabled, true);
+  await h.typeText('jp6');
+  assert.equal(h.controller.scheme.view().preedit, '中ab文');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中ab文');
+
+  await h.typeText('5j/ ');
+  await toggle();
+  await h.typeText('x');
+  h.commandLog.length = 0;
+  await h.key('Down');
+  assert.equal(h.editor.document.getText(), '中ab文中x');
+  assert.ok(h.commandLog.indexOf('cursorDown') > h.commandLog.indexOf('default:type'));
+});
+
+test('extension：中文模式數字鍵盤、符號放進組字區，沒打完的注音刪除', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ jp6');
+  await h.raw('3');
+  assert.equal(h.editor.document.getText(), '', '數字不會把組字內容送出');
+  await h.typeText('su3');
+  assert.equal(h.controller.scheme.view().preedit, '中文3你');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中文3你');
+
+  // 沒打完的注音 + 數字鍵盤：注音刪除
+  await h.typeText('5j/ 1');
+  await h.raw('5');
+  assert.equal(h.controller.scheme.view().preedit, '中5');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中文3你中5');
+
+  // 沒打完的注音 + Ctrl 符號、Shift 符號：注音刪除，符號放進組字區
+  await h.typeText('5j/ 1');
+  await h.raw('，');
+  await h.typeText('jp61<');
+  assert.equal(h.editor.document.getText(), '中文3你中5', '符號不會把組字內容送出');
+  assert.equal(h.controller.scheme.view().preedit, '中，文，');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中文3你中5中，文，');
+
+  // 組字區空的時候，數字鍵盤與符號直接輸出
+  await h.raw('7');
+  await h.raw('，');
+  await h.typeText('<');
+  assert.equal(h.editor.document.getText(), '中文3你中5中，文，7，，');
+  assert.equal(h.controller._composing(), false);
+});
+
+test('extension：全形模式下放進組字區的數字顯示與送出皆為全形', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.commands.get('chineseIme.toggleWidth')();
+  await h.typeText('5j/ ');
+  await h.raw('3');
+  assert.equal(h.controller.scheme.view().preedit, '中３');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中３');
+});
+
+test('extension：拼音切換成英文時，還沒轉換的字母留在組字區', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.usePinyin')();
+  await h.typeText('nihao');
+  await h.commands.get('chineseIme.toggle')();
+  assert.equal(h.editor.document.getText(), '');
+  assert.equal(h.controller.scheme.view().preedit, 'nihao');
+  await h.typeText(' ok');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), 'nihao ok');
+});
+
+test('extension：` 特殊輸入的碼顯示在組字區游標處，結果放在那裡；英文模式的符號也放進組字區', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ jp6');
+  await h.key('Left');
+  await h.typeText('`U4e0');
+  assert.equal(h.controller._view().preedit, '中`U4e0文');
+  await h.raw('0');
+  await h.typeText(' ');
+  assert.equal(h.controller.scheme.view().preedit, '中一文');
+  assert.equal(h.editor.document.getText(), '');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中一文');
+
+  // 英文模式：組字區有內容時，符號照樣依序放進組字區
+  await h.typeText('5j/ ');
+  await h.commands.get('chineseIme.toggle')();
+  await h.typeText('(a),');
+  assert.equal(h.controller.scheme.view().preedit, '中(a),');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中一文中(a),');
 });
