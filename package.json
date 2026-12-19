@@ -2,7 +2,7 @@
   "name": "chinese-ime",
   "displayName": "中文輸入法（注音／拼音／倉頡）",
   "description": "不需要系統中文輸入法，直接在 VSCode 編輯器內輸入繁體中文。支援注音（大千鍵盤，整句選字）、拼音、倉頡。詞庫內建、完全離線。",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -33,6 +33,12 @@
     "輸入法"
   ],
   "main": "./src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
   "activationEvents": [
     "onStartupFinished",
     "onCommand:chineseIme.toggle",
@@ -54,7 +60,7 @@
       },
       {
         "command": "chineseIme.toggleWidth",
-        "title": "切換全形／半形（Shift+Space）",
+        "title": "切換全形／半形（中文模式下按 Shift+Space）",
         "category": "中文輸入法"
       },
       {
@@ -112,7 +118,7 @@
       {
         "command": "chineseIme.toggleWidth",
         "key": "shift+space",
-        "when": "editorTextFocus"
+        "when": "editorTextFocus && chineseIme.active"
       },
       {
         "command": "chineseIme.nextScheme",
@@ -196,6 +202,12 @@
         "args": "Tab",
         "key": "tab",
         "when": "editorTextFocus && chineseIme.composing"
+      },
+      {
+        "command": "chineseIme.key",
+        "args": "SnippetNext",
+        "key": "tab",
+        "when": "editorTextFocus && chineseIme.composing && inSnippetMode && hasNextTabstop"
       },
       {
         "command": "chineseIme.key",

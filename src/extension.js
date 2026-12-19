@@ -5,7 +5,7 @@
  *  - 組字內容與候選字以裝飾（decoration）顯示在游標處，不會改動文件
  *  - 組字中才啟用的按鍵（Backspace、Enter、Esc、方向鍵、Tab…）透過 keybinding + context key 處理
  *  - 切換鍵比照微軟注音：按兩下 Shift 切換中／英（VSCode 無法偵測單按 Shift）、
- *    Shift+Space 切換全形／半形、Ctrl+Shift+Space 切換注音／拼音／倉頡
+ *    Shift+Space 切換全形／半形（只在中文模式，英文模式照常輸入空白）、Ctrl+Shift+Space 切換注音／拼音／倉頡
  */
 
 const vscode = require('vscode');
@@ -60,6 +60,7 @@ const DEFAULT_ACTIONS = {
   PageUp: ['cursorPageUp'],
   PageDown: ['cursorPageDown'],
   Tab: ['tab'],
+  SnippetNext: ['jumpToNextSnippetPlaceholder'],
   Paste: ['editor.action.clipboardPasteAction'],
   Escape: null,
 };
@@ -85,6 +86,29 @@ function readOptions(target) {
 }
 
 const spaces = (s) => s.replace(/ /g, NBSP);
+
+const isBefore = (p, q) => p.line < q.line || (p.line === q.line && p.character < q.character);
+
+/**
+ * 文件被修改（復原、其他擴充功能、格式化…）後換算原本的位置。
+ * 修改範圍之前的位置不動；範圍之內的移到範圍開頭；之後的依插入、刪除的文字平移。
+ */
+function shiftPosition(pos, change) {
+  const { start, end } = change.range;
+  if (isBefore(pos, start)) return pos;
+  if (isBefore(pos, end)) return start;
+  const lines = change.text.split(/\r\n|\r|\n/);
+  const endLine = start.line + lines.length - 1;
+  const endChar = (lines.length === 1 ? start.character : 0) + lines[lines.length - 1].length;
+  if (pos.line === end.line) return new vscode.Position(endLine, endChar + pos.character - end.character);
+  return new vscode.Position(pos.line + endLine - end.line, pos.character);
+}
+
+/** 分頁的輸入對應的文件（文字、差異、合併、筆記本…） */
+function tabUris(tab) {
+  const input = (tab && tab.input) || {};
+  return [input.uri, input.modified, input.original, input.result].filter(Boolean);
+}
 
 function candidateText(c, sep) {
   const parts = c.items.map((t, i) => (i === c.highlight ? '▶' : '') + (i + 1) + '.' + t);
@@ -158,6 +182,10 @@ class ImeController {
         // 組字中游標被移到別處（滑鼠點擊、Ctrl+Home、移至行…）：與一般輸入法相同，先在原位置送出組字內容
         this.enqueue(() => this._commitAtRendered());
       }),
+      // 組字中文件被修改（例如 Ctrl+Z 復原了組字位置前面的字）：組字位置跟著平移，送出時才不會寫到舊位置
+      vscode.workspace.onDidChangeTextDocument((e) => this._onDocumentChanged(e)),
+      // 組字中按 Ctrl+S：比照一般輸入法先送出組字內容再存檔（自動存檔時使用者還在打字，不送出）
+      vscode.workspace.onWillSaveTextDocument((e) => this._onWillSave(e)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (!e.affectsConfiguration('chineseIme')) return;
         readOptions(this.options);
@@ -310,7 +338,7 @@ class ImeController {
     this._flash('$(keyboard) ' + this._modeLabel());
   }
 
-  /** Shift+Space：切換全形／半形 */
+  /** Shift+Space（中文模式）、狀態列選單：切換全形／半形 */
   async _toggleWidth() {
     if (!this.fullWidth && !this._canIntercept()) return;
     await this._commitPending();
@@ -426,7 +454,7 @@ class ImeController {
     if ([...text].length !== 1) {
       // 其他多個字元（例如其他擴充功能送來的中文）：先送出組字內容，再原樣輸入
       this.special.cancel();
-      if (s.isComposing()) await this._insert(s.flush());
+      if (s.isComposing()) await this._commit(s.flush());
       await vscode.commands.executeCommand('default:type', args);
       this._afterChange();
       return;
@@ -474,6 +502,8 @@ class ImeController {
   }
 
   async _onKey(name) {
+    // 程式碼片段的欄位中按 Tab（keybinding 只在有下一個欄位時送來 SnippetNext）
+    const snippetTab = name === 'SnippetNext';
     if (this.enabled && this.special.active) {
       if (name === 'Escape' || name === 'Backspace' || name === 'Enter') {
         await this._applySpecial(this.special.handle({ kind: 'key', name }));
@@ -497,7 +527,13 @@ class ImeController {
       this._afterChange();
       return this._runDefault(name);
     }
-    await this._apply(s.handle({ kind: 'key', name }), name);
+    const res = s.handle({ kind: 'key', name: snippetTab ? 'Tab' : name });
+    if (snippetTab && res.passthrough) {
+      // 送出組字內容後跳到下一個欄位，而不是插入縮排（候選字視窗開著時 Tab 照樣是表格檢視）
+      await this._apply(res, null);
+      return this._runDefault(name);
+    }
+    await this._apply(res, name);
     if (s.cand && s.cand.expanded && !this.picker) this._openTablePicker(s);
   }
 
@@ -530,9 +566,35 @@ class ImeController {
 
   async _apply(res, keyName, convert = true) {
     if (res.bell) this._flash('$(info) ' + res.bell);
-    if (res.commit) await this._insert(res.commit, convert);
+    if (res.commit) await this._commit(res.commit, convert);
     if (res.passthrough && keyName) await this._runDefault(keyName);
     this._afterChange();
+  }
+
+  /**
+   * 送出輸入法的文字，每次送出是一個獨立的復原步驟。
+   * VSCode 會把連續打字合併成一個復原步驟（英文靠空白分段），中文沒有空白，
+   * 不分段的話連續送出的整段中文會被一次 Ctrl+Z 全部復原。
+   */
+  async _commit(text, convert = true) {
+    if (!text) return;
+    await this._insert(text, convert);
+    await this._pushUndoStop();
+  }
+
+  /**
+   * 在剛送出的文字後面加上復原分界點：送一個空的修改並要求之後分段。
+   * 空的修改併入剛才打字的復原步驟、不會改動文件，也不會多出一個空的復原步驟。
+   */
+  async _pushUndoStop() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || typeof editor.edit !== 'function') return;
+    const pos = editor.selection.active;
+    try {
+      await editor.edit((eb) => eb.insert(pos, ''), { undoStopBefore: false, undoStopAfter: true });
+    } catch (err) {
+      this._log(err);
+    }
   }
 
   _runDefault(name) {
@@ -566,7 +628,7 @@ class ImeController {
     this.special.cancel();
     const s = this.scheme;
     if (!s || !s.isComposing()) return;
-    await this._insert(s.flush());
+    await this._commit(s.flush());
   }
 
   /**
@@ -618,39 +680,124 @@ class ImeController {
     const s = this.scheme;
     const ed = this.renderedEditor;
     if (!ed || !s || !this._composing()) return;
-    if (!this._selectionMoved()) return;
-    const selections = this.renderedSelections;
-    this.special.cancel();
-    let text = s.isComposing() ? s.flush() : '';
-    if (this.fullWidth) text = fullWidthText(text);
-    if (text && !ed.document.isClosed) {
-      const we = new vscode.WorkspaceEdit();
-      for (const sel of selections) we.replace(ed.document.uri, sel, text);
-      await this._selfEdit(() => vscode.workspace.applyEdit(we));
-    }
+    // 游標沒動（例如 Ctrl+Z 復原了前面的字，組字位置已跟著平移）：繼續組字，重畫即可
+    if (!this._selectionMoved()) return this._render();
+    await this._writeAt(ed.document, this.renderedSelections);
     this._clearRender();
     this._afterChange();
   }
 
-  /** 切換到別的編輯器時，把未送出的組字內容送回原本的位置 */
+  /** 切換到別的編輯器時，把未送出的組字內容送回原本的位置；組字中關閉了分頁則捨棄 */
   async _onEditorChanged(editor) {
-    const s = this.scheme;
     const prev = this.renderedEditor;
     if (prev && prev !== editor) {
       const selections = this.renderedSelections;
       this._clearRender();
-      this.special.cancel();
-      if (s && s.isComposing()) {
-        let text = s.flush();
-        if (this.fullWidth) text = fullWidthText(text);
-        if (text && !prev.document.isClosed) {
-          const we = new vscode.WorkspaceEdit();
-          for (const sel of selections) we.replace(prev.document.uri, sel, text);
-          await this._selfEdit(() => vscode.workspace.applyEdit(we));
-        }
+      if (this._isOpen(prev)) {
+        await this._writeAt(prev.document, selections);
+      } else {
+        // 寫進已關閉的文件會留下看不到的未存檔修改（重新開啟或關閉 VSCode 時才冒出來）
+        if (this._takeText()) this._log('組字中關閉了分頁，捨棄組字內容');
       }
     }
+    this._restoreCursorAfterSaveAs(editor);
     this._afterChange();
+  }
+
+  /** 取出組字內容並清空組字區（全形模式時轉成全形） */
+  _takeText() {
+    this.special.cancel();
+    const s = this.scheme;
+    const text = s && s.isComposing() ? s.flush() : '';
+    return this.fullWidth ? fullWidthText(text) : text;
+  }
+
+  /** 把組字內容寫到指定的位置（游標已移開或換了編輯器時使用），組字區清空 */
+  async _writeAt(doc, selections) {
+    const text = this._takeText();
+    if (!text || doc.isClosed) return;
+    const we = new vscode.WorkspaceEdit();
+    for (const sel of selections) we.replace(doc.uri, sel, text);
+    await this._selfEdit(() => vscode.workspace.applyEdit(we));
+  }
+
+  /**
+   * 編輯器是否還開著：切換分頁、換到別的編輯器群組時為 true，關閉分頁時為 false。
+   * 文件在分頁關閉後還會留在記憶體一段時間（isClosed 仍是 false），所以改看分頁。
+   */
+  _isOpen(editor) {
+    const doc = editor.document;
+    if (doc.isClosed) return false;
+    if ((vscode.window.visibleTextEditors || []).includes(editor)) return true;
+    const groups = vscode.window.tabGroups;
+    if (!groups || !groups.all) return true; // VSCode 1.67 以前沒有分頁 API，無法判斷，照舊送回原位置
+    const key = doc.uri.toString();
+    const cell = doc.uri.scheme === 'vscode-notebook-cell'; // 筆記本的儲存格：比對筆記本檔案
+    return groups.all.some((g) =>
+      g.tabs.some((tab) => tabUris(tab).some((u) => u.toString() === key || (cell && u.path === doc.uri.path)))
+    );
+  }
+
+  /** 組字中文件被修改：組字位置依修改內容平移 */
+  _onDocumentChanged(e) {
+    const ed = this.renderedEditor;
+    if (!ed || e.document !== ed.document || !e.contentChanges.length || !this._composing()) return;
+    const shift = (pos) => e.contentChanges.reduce((p, c) => shiftPosition(p, c), pos);
+    this.renderedSelections = this.renderedSelections.map((sel) => new vscode.Selection(shift(sel.anchor), shift(sel.active)));
+  }
+
+  /** 手動存檔（Ctrl+S、選單）前先送出組字內容，存檔的內容才會包含畫面上看到的字 */
+  _onWillSave(e) {
+    const K = vscode.TextDocumentSaveReason;
+    if (!K || e.reason !== K.Manual) return;
+    const ed = this.renderedEditor;
+    if (!ed || !this._composing()) return;
+    if (e.document === ed.document) {
+      e.waitUntil(this.enqueue(() => this._commitBeforeSave(ed)));
+    } else if (ed.document.isUntitled && e.document.getText() === ed.document.getText()) {
+      // 未命名檔另存新檔：存的是新的文件，組字內容直接加進要存的內容
+      e.waitUntil(this.enqueue(() => this._commitIntoSaveAs(ed, e.document)));
+    }
+  }
+
+  async _commitBeforeSave(ed) {
+    if (ed !== this.renderedEditor || !this._composing()) return;
+    if (ed === vscode.window.activeTextEditor && !this._selectionMoved()) await this._commitPending();
+    else await this._writeAt(ed.document, this.renderedSelections);
+    this._clearRender();
+    this._afterChange();
+  }
+
+  _commitIntoSaveAs(ed, target) {
+    if (ed !== this.renderedEditor || !this._composing()) return [];
+    const selections = this.renderedSelections;
+    const text = this._takeText();
+    this._clearRender();
+    this._afterChange();
+    if (!text) return [];
+    // 存檔時套用的修改不會移動游標：記下送出後的位置，新檔案的分頁出現時把游標移到送出的文字後面
+    const ends = [];
+    const sorted = selections.slice().sort((a, b) => (isBefore(a.start, b.start) ? 1 : -1));
+    for (const sel of sorted) {
+      const change = { range: sel, text };
+      for (let i = 0; i < ends.length; i++) ends[i] = shiftPosition(ends[i], change);
+      ends.push(shiftPosition(sel.end, change));
+    }
+    this._cursorAfterSaveAs = { uri: target.uri.toString(), positions: ends, until: Date.now() + 10000 };
+    return selections.map((sel) => vscode.TextEdit.replace(new vscode.Range(sel.start, sel.end), text));
+  }
+
+  /** 另存新檔後換成新檔案的分頁：游標移到送出的文字後面 */
+  _restoreCursorAfterSaveAs(editor) {
+    const pending = this._cursorAfterSaveAs;
+    if (!pending || !editor) return;
+    if (Date.now() > pending.until) {
+      this._cursorAfterSaveAs = null;
+      return;
+    }
+    if (editor.document.uri.toString() !== pending.uri) return;
+    this._cursorAfterSaveAs = null;
+    editor.selections = pending.positions.map((p) => new vscode.Selection(p, p));
   }
 
   _lastChar(editor) {
@@ -747,7 +894,7 @@ class ImeController {
     this.status.tooltip =
       '中文輸入法：' + this._modeLabel() +
       '\n按兩下 Shift：切換中／英' +
-      '\nShift+Space：切換全形／半形' +
+      '\nShift+Space：切換全形／半形（中文模式）' +
       '\nCtrl+Shift+Space：切換輸入法（' + this._schemeOrder().map((id) => SCHEMES[id].label).join('→') + '）' +
       '\n點此選擇輸入法';
   }

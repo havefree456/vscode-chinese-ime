@@ -78,17 +78,24 @@ function createHarness(opts = {}) {
     }
   }
 
-  let activeEditor = createEditor(opts.initialText || '');
   const selectionListeners = [];
   const editorListeners = [];
+  const docListeners = [];
+  const saveListeners = [];
+  const allEditors = [];
+  const openTabs = new Set(); // 開著分頁的文件 uri
+  // 模擬 VSCode 的復原步驟：連續的 default:type 併成一步，undoStopAfter 才分段
+  const undoGroups = [[]];
+  let activeEditor = createEditor(opts.initialText || '');
   let quickPickHandler = opts.quickPickHandler || null;
   let lastQuickPick = null;
   let focusStatusBarHook = opts.focusStatusBarHook || null;
 
-  function createEditor(initial) {
+  function createEditor(initial, name = 'test') {
     let lines = initial.split('\n');
     const doc = {
-      uri: { toString: () => 'untitled:test' },
+      uri: { scheme: 'untitled', path: name, toString: () => 'untitled:' + name },
+      isUntitled: true,
       isClosed: false,
       lineAt: (n) => ({ text: lines[n] || '' }),
       getText: () => lines.join('\n'),
@@ -103,18 +110,39 @@ function createHarness(opts = {}) {
         const pos = new Position(lastLine, lastCol);
         ed.selections = [new Selection(pos, pos)];
         ed.selection = ed.selections[0];
+        for (const cb of docListeners) cb({ document: doc, contentChanges: [{ range, text }] });
       },
     };
     const ed = {
       document: doc,
       selections: [new Selection(new Position(0, (lines[0] || '').length), new Position(0, (lines[0] || '').length))],
-      selection: null,
+      // 與 VSCode 相同：selection 就是 selections[0]
+      get selection() {
+        return this.selections[0];
+      },
+      set selection(sel) {
+        this.selections = [sel];
+      },
       decorations: [],
       setDecorations(_type, decs) {
         this.decorations = decs;
       },
+      async edit(cb, options) {
+        const edits = [];
+        cb({
+          insert: (pos, text) => edits.push({ range: new Range(pos, pos), text }),
+          replace: (range, text) => edits.push({ range, text }),
+        });
+        for (const e of edits) {
+          if (e.text || !e.range.start.isEqual(e.range.end)) doc._applyReplace(e.range, e.text);
+        }
+        if (options && options.undoStopAfter && undoGroups[undoGroups.length - 1].length) undoGroups.push([]);
+        return true;
+      },
     };
     ed.selection = ed.selections[0];
+    allEditors.push(ed);
+    openTabs.add(doc.uri.toString());
     return ed;
   }
 
@@ -132,17 +160,27 @@ function createHarness(opts = {}) {
     Selection,
     WorkspaceEdit,
     ThemeColor,
+    TextDocumentSaveReason: { Manual: 1, AfterDelay: 2, FocusOut: 3 },
+    TextEdit: { replace: (range, newText) => ({ range, newText }) },
     workspace: {
+      onDidChangeTextDocument: (cb) => {
+        docListeners.push(cb);
+        return { dispose() {} };
+      },
+      onWillSaveTextDocument: (cb) => {
+        saveListeners.push(cb);
+        return { dispose() {} };
+      },
       getConfiguration: () => ({
         get: (k, d) => (k in configValues ? configValues[k] : d),
       }),
       onDidChangeConfiguration: () => ({ dispose() {} }),
       applyEdit: async (we) => {
         for (const edit of we.edits) {
-          if (edit.uri === activeEditor.document.uri) {
-            activeEditor.document._applyReplace(edit.range, edit.text);
-            fireSelection(activeEditor, undefined);
-          }
+          const ed = allEditors.find((e) => e.document.uri === edit.uri);
+          if (!ed) continue;
+          ed.document._applyReplace(edit.range, edit.text);
+          if (ed === activeEditor) fireSelection(activeEditor, undefined);
         }
         return true;
       },
@@ -150,6 +188,17 @@ function createHarness(opts = {}) {
     window: {
       get activeTextEditor() {
         return activeEditor;
+      },
+      get visibleTextEditors() {
+        return activeEditor ? [activeEditor] : [];
+      },
+      tabGroups: {
+        get all() {
+          const tabs = allEditors
+            .filter((e) => openTabs.has(e.document.uri.toString()))
+            .map((e) => ({ input: { uri: e.document.uri } }));
+          return [{ tabs }];
+        },
       },
       createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
       createStatusBarItem: () => ({
@@ -212,6 +261,7 @@ function createHarness(opts = {}) {
       executeCommand: async (id, arg) => {
         commandLog.push(id);
         if (id === 'default:type' && activeEditor && arg && typeof arg.text === 'string') {
+          undoGroups[undoGroups.length - 1].push(arg.text);
           activeEditor.document._applyReplace(activeEditor.selection, arg.text);
           fireSelection(activeEditor, undefined);
           return undefined;
@@ -266,6 +316,51 @@ function createHarness(opts = {}) {
     },
     async raw(text) {
       await commands.get('chineseIme.typeRaw')(text);
+    },
+    /** 建立一個還沒顯示的編輯器（例如另存新檔的目標） */
+    createBackgroundEditor: (text, name) => createEditor(text, name),
+    /** 切換到指定的編輯器；closePrev 時先關閉原本的分頁 */
+    async show(editor, closePrev = false) {
+      if (closePrev) openTabs.delete(activeEditor.document.uri.toString());
+      activeEditor = editor;
+      for (const cb of editorListeners) cb(editor);
+      await controller.enqueue(() => {});
+    },
+    /** 每個復原步驟包含的文字（模擬 VSCode 合併連續打字） */
+    undoSteps: () => undoGroups.filter((g) => g.length).map((g) => g.join('')),
+    /** 外部修改文件（例如 Ctrl+Z 復原）：修改後游標移到 cursor */
+    externalEdit(range, text, cursor) {
+      activeEditor.document._applyReplace(range, text);
+      activeEditor.selections = [new Selection(cursor, cursor)];
+      activeEditor.selection = activeEditor.selections[0];
+      fireSelection(activeEditor, vscode.TextEditorSelectionChangeKind.Command);
+    },
+    /** 存檔：觸發 onWillSaveTextDocument，套用回傳的修改（document 預設為目前的文件） */
+    async save(reason = 1, document = activeEditor.document) {
+      const pending = [];
+      for (const cb of saveListeners) cb({ document, reason, waitUntil: (p) => pending.push(p) });
+      for (const result of await Promise.all(pending)) {
+        for (const e of Array.isArray(result) ? result : []) document._applyReplace(e.range, e.newText);
+      }
+      return document.getText();
+    },
+    /** 開一個新的編輯器並切換過去；closePrev 時先關閉原本的分頁 */
+    async openEditor(initial, name, closePrev = false) {
+      const prev = activeEditor;
+      if (closePrev) openTabs.delete(prev.document.uri.toString());
+      activeEditor = createEditor(initial, name);
+      for (const cb of editorListeners) cb(activeEditor);
+      await controller.enqueue(() => {});
+      return { prev, next: activeEditor };
+    },
+    /** 關閉目前的分頁（沒有其他編輯器） */
+    async closeEditor() {
+      const prev = activeEditor;
+      openTabs.delete(prev.document.uri.toString());
+      activeEditor = undefined;
+      for (const cb of editorListeners) cb(undefined);
+      await controller.enqueue(() => {});
+      return prev;
     },
     moveSelection(line, col, kind = vscode.TextEditorSelectionChangeKind.Mouse) {
       const pos = new Position(line, col);
@@ -591,4 +686,131 @@ test('extension：` 特殊輸入的碼顯示在組字區游標處，結果放在
   assert.equal(h.controller.scheme.view().preedit, '中(a),');
   await h.key('Enter');
   assert.equal(h.editor.document.getText(), '中一文中(a),');
+});
+
+test('package.json：受限模式可用；Shift+Space 只在中文模式；程式碼片段 Tab 的快速鍵排在一般 Tab 之後', () => {
+  const pkg = require('../package.json');
+  assert.equal(pkg.capabilities.untrustedWorkspaces.supported, true);
+  const kb = pkg.contributes.keybindings;
+  const width = kb.find((k) => k.command === 'chineseIme.toggleWidth');
+  assert.match(width.when, /chineseIme\.active/);
+  const tab = kb.findIndex((k) => k.key === 'tab' && k.args === 'Tab');
+  const snippet = kb.findIndex((k) => k.key === 'tab' && k.args === 'SnippetNext');
+  assert.ok(tab >= 0 && snippet > tab, '後面的快速鍵優先');
+  assert.match(kb[snippet].when, /inSnippetMode && hasNextTabstop/);
+});
+
+test('extension：組字中關閉分頁，組字內容捨棄、不寫進已關閉的文件；切換分頁照樣送回原位置', async (t) => {
+  const h = createHarness({ initialText: 'abc' });
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ ');
+  const closed = await h.closeEditor();
+  assert.equal(closed.document.getText(), 'abc', '已關閉的文件沒有被修改');
+  assert.equal(h.controller._composing(), false);
+
+  // 切換到別的分頁（原本的分頁還在）：送回原位置
+  const one = (await h.openEditor('first', 'one')).next;
+  await h.typeText('jp6');
+  const two = (await h.openEditor('second', 'two')).next;
+  assert.equal(one.document.getText(), 'first文');
+  assert.equal(two.document.getText(), 'second');
+  assert.equal(h.controller._composing(), false);
+
+  // 關閉分頁的同時切到另一個編輯器
+  await h.typeText('5j/ ');
+  const r = await h.openEditor('third', 'three', true);
+  assert.equal(r.prev.document.getText(), 'second');
+  assert.equal(r.next.document.getText(), 'third');
+  assert.equal(h.controller._composing(), false);
+});
+
+test('extension：組字中 Ctrl+Z 復原了前面的字，組字位置跟著平移', async (t) => {
+  const h = createHarness({ initialText: 'abcdef' });
+  t.after(() => h.dispose());
+  const P = (l, c) => new h.vscode.Position(l, c);
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  h.moveSelection(0, 3, h.vscode.TextEditorSelectionChangeKind.Keyboard);
+  await h.typeText('5j/ ');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), 'abc中def');
+  await h.typeText('jp6');
+  // 復原「中」：游標回到 abc 後面
+  h.externalEdit(new h.vscode.Range(P(0, 3), P(0, 4)), '', P(0, 3));
+  await h.controller.enqueue(() => {});
+  assert.equal(h.controller._composing(), true, '游標沒有移開，繼續組字');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), 'abc文def');
+
+  // 其他修改讓游標移開：在平移後的原位置送出（等剛才送出的 150ms 過去，才會當成游標移開）
+  await h.typeText('su3');
+  await new Promise((r) => setTimeout(r, 200));
+  h.externalEdit(new h.vscode.Range(P(0, 0), P(0, 0)), 'XY\n', P(0, 0));
+  await h.controller.enqueue(() => {});
+  assert.equal(h.editor.document.getText(), 'XY\nabc文你def');
+  assert.equal(h.controller._composing(), false);
+});
+
+test('extension：程式碼片段的欄位中按 Tab，送出組字內容後跳到下一個欄位', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ ');
+  h.commandLog.length = 0;
+  await h.key('SnippetNext');
+  assert.equal(h.editor.document.getText(), '中');
+  assert.equal(h.controller._composing(), false);
+  assert.ok(h.commandLog.indexOf('jumpToNextSnippetPlaceholder') > h.commandLog.indexOf('default:type'));
+  assert.ok(!h.commandLog.includes('tab'), '不插入縮排');
+
+  // 候選字視窗開著時，Tab 照樣展開成表格
+  await h.typeText('jp6');
+  await h.key('Down');
+  h.commandLog.length = 0;
+  await h.key('SnippetNext');
+  assert.ok(h.getLastQuickPick(), '開啟表格檢視');
+  assert.ok(!h.commandLog.includes('jumpToNextSnippetPlaceholder'));
+  assert.equal(h.controller._composing(), true);
+});
+
+test('extension：手動存檔前先送出組字內容；自動存檔不送出；未命名檔另存新檔也包含組字內容', async (t) => {
+  const h = createHarness({ initialText: 'abc' });
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ jp6');
+  assert.equal(await h.save(2), 'abc', '自動存檔：還在打字，不送出');
+  assert.equal(h.controller._composing(), true);
+  assert.equal(await h.save(1), 'abc中文');
+  assert.equal(h.controller._composing(), false);
+
+  // 未命名檔另存新檔：存的是內容相同的新文件
+  await h.typeText('su3');
+  const target = h.createBackgroundEditor('abc中文', 'saved');
+  assert.equal(await h.save(1, target.document), 'abc中文你');
+  assert.equal(h.controller._composing(), false);
+  // 新檔案的分頁沿用未命名檔的游標（存檔時的修改不會移動游標）：換過去後游標移到送出的文字後面
+  const P = (l, c) => new h.vscode.Position(l, c);
+  target.selections = [new h.vscode.Selection(P(0, 0), P(0, 0))];
+  target.selection = target.selections[0];
+  await h.show(target, true);
+  assert.ok(target.selection.active.isEqual(P(0, 6)));
+});
+
+test('extension：每次送出是獨立的復原步驟；組字區空的時候直接輸入的數字照常合併', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('5j/ jp6');
+  await h.key('Enter');
+  await h.typeText('su3cl3');
+  await h.key('Enter');
+  await h.raw('1');
+  await h.raw('2');
+  assert.equal(h.editor.document.getText(), '中文你好12');
+  assert.deepEqual(h.undoSteps(), ['中文', '你好', '12']);
 });
