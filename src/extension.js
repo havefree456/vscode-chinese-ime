@@ -69,6 +69,10 @@ const DEFAULT_ACTIONS = {
 /** 英文模式下組字區還有內容時，按這些鍵先送出組字內容，再執行原本的動作 */
 const ENGLISH_COMMIT_KEYS = new Set(['Up', 'Down', 'PageUp', 'PageDown']);
 
+// 按兩下 Shift／Ctrl 時，距離上一個按鍵少於這個時間（毫秒）就視為打字時的誤判。
+// 真正按兩下修飾鍵：放開最後一個字、按下放開再按下放開修飾鍵，一般要 250 毫秒以上
+const DOUBLE_TAP_GUARD_MS = 200;
+
 function cfg() {
   return vscode.workspace.getConfiguration('chineseIme');
 }
@@ -144,6 +148,7 @@ class ImeController {
     this.renderedSelections = [];
     this.picker = null;
     this._selfEditTimers = new Set();
+    this._lastKeyAt = 0;
     this._blurring = false;
     this.output = vscode.window.createOutputChannel('中文輸入法');
 
@@ -158,9 +163,15 @@ class ImeController {
     this.decoration = vscode.window.createTextEditorDecorationType({});
 
     const reg = (id, fn) => this.disposables.push(vscode.commands.registerCommand(id, fn));
-    reg('chineseIme.toggle', () => this.enqueue(() => this._toggleChinese()));
+    reg('chineseIme.toggle', (src) => {
+      if (this._isFalseDoubleTap(src, 'Shift')) return undefined;
+      return this.enqueue(() => this._toggleChinese());
+    });
     reg('chineseIme.toggleWidth', () => this.enqueue(() => this._toggleWidth()));
-    reg('chineseIme.nextScheme', () => this.enqueue(() => this._nextScheme()));
+    reg('chineseIme.nextScheme', (src) => {
+      if (this._isFalseDoubleTap(src, 'Ctrl')) return undefined;
+      return this.enqueue(() => this._nextScheme());
+    });
     reg('chineseIme.cycle', () => this.enqueue(() => this._cycle()));
     reg('chineseIme.enable', () => this.enqueue(() => this._enable()));
     reg('chineseIme.disable', () => this.enqueue(() => this._disable()));
@@ -169,8 +180,14 @@ class ImeController {
     reg('chineseIme.usePinyin', () => this.enqueue(() => this._switchScheme('pinyin')));
     reg('chineseIme.useCangjie', () => this.enqueue(() => this._switchScheme('cangjie')));
     reg('chineseIme.clearLearning', () => this._clearLearning());
-    reg('chineseIme.key', (name) => this.enqueue(() => this._onKey(name)));
-    reg('chineseIme.typeRaw', (text) => this.enqueue(() => this._onRaw(String(text))));
+    reg('chineseIme.key', (name) => {
+      this._noteKey();
+      return this.enqueue(() => this._onKey(name));
+    });
+    reg('chineseIme.typeRaw', (text) => {
+      this._noteKey();
+      return this.enqueue(() => this._onRaw(String(text)));
+    });
 
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor((e) => this.enqueue(() => this._onEditorChanged(e))),
@@ -228,6 +245,30 @@ class ImeController {
     vscode.window.setStatusBarMessage(text, 2500);
   }
 
+  /** 記錄最後一次收到按鍵（打字、組字按鍵、數字鍵盤）的時間 */
+  _noteKey() {
+    this._lastKeyAt = Date.now();
+  }
+
+  /**
+   * 按兩下 Shift／Ctrl 是否為誤判（打字時被 VSCode 誤認成按兩下修飾鍵）。
+   *
+   * VSCode 在「放開」按鍵時才判斷按兩下修飾鍵，兩次放開 Shift 之間「按下」別的鍵不會中斷判斷，
+   * 要等那個鍵放開才會。經 VNC 連線時，伺服器為了送出正確的字元會自動放開再按下 Shift
+   * （例如 Shift 按著時收到不需要 Shift 的「3」），快速打字時就變成
+   * 「放開 Shift → 按下 3 → 按下 Shift → 放開 Shift」，被當成按兩下 Shift 而切成英文。
+   * 真正按兩下修飾鍵時，最後一個字到第二次放開修飾鍵之間一定有一段時間；
+   * 剛打完字就觸發的視為誤判。從指令面板、狀態列執行（沒有 src）不受影響。
+   */
+  _isFalseDoubleTap(src, modifier) {
+    if (src !== 'doubleTap') return false;
+    const elapsed = Date.now() - this._lastKeyAt;
+    if (elapsed >= DOUBLE_TAP_GUARD_MS) return false;
+    this._log(`忽略按兩下 ${modifier}：距離上一個按鍵只有 ${elapsed} 毫秒，視為打字時的誤判`);
+    this._flash(`$(info) 打字中偵測到按兩下 ${modifier}，已忽略（要切換請停一下再按）`);
+    return true;
+  }
+
   // ---------------------------------------------------------------------------
   // 開關與切換
   // ---------------------------------------------------------------------------
@@ -249,7 +290,10 @@ class ImeController {
 
   _registerTypeOverride() {
     try {
-      this.typeOverride = vscode.commands.registerCommand('type', (args) => this.enqueue(() => this._onType(args)));
+      this.typeOverride = vscode.commands.registerCommand('type', (args) => {
+        this._noteKey();
+        return this.enqueue(() => this._onType(args));
+      });
     } catch (err) {
       // 另一個擴充功能（例如 Vim 模擬器）已經接管了 type
       this._log(err);
@@ -362,8 +406,8 @@ class ImeController {
     this._afterChange();
   }
 
-  /** 按兩下 Ctrl／Ctrl+Shift+Space 的切換順序（設定 chineseIme.cycleOrder，舊設定中的 off 略過） */
-  _schemeOrder() {
+  /** 設定 chineseIme.cycleOrder 中的輸入法（略過 off 與重複），沒有設定或都無效時為全部 */
+  _configuredSchemes() {
     const raw = cfg().get('cycleOrder');
     const order = [];
     for (const id of Array.isArray(raw) ? raw : []) {
@@ -373,20 +417,38 @@ class ImeController {
   }
 
   /**
+   * 按兩下 Ctrl／Ctrl+Shift+Space 的切換順序。
+   * 1.1–1.2 版的 cycleOrder 是 Shift+Space 的中英循環（含 off），當時的說明建議只用注音的人設為
+   * ["zhuyin", "off"]；1.3 起改成切換輸入法的順序後只剩注音，按了在中文模式下沒有任何反應。
+   * 含 off 的舊設定只剩一個輸入法時改用全部的輸入法（明確設定 ["zhuyin"] 則照設定只用注音）。
+   */
+  _schemeOrder() {
+    const order = this._configuredSchemes();
+    const raw = cfg().get('cycleOrder');
+    if (order.length < 2 && Array.isArray(raw) && raw.includes('off')) return SCHEME_IDS;
+    return order;
+  }
+
+  /**
    * 按兩下 Ctrl 或 Ctrl+Shift+Space：依序切換注音／拼音／倉頡。
    * 有些 Windows 環境中 Ctrl+Shift+Space 的 Space 在送到 VSCode 前就被攔截（只收到 Ctrl、Shift），
    * 所以另外提供只用修飾鍵的「按兩下 Ctrl」。
    */
   async _nextScheme() {
     const order = this._schemeOrder();
+    if (this.enabled && order.length === 1 && order[0] === this.schemeId) {
+      // 切換順序只有一個輸入法：說明為什麼沒有切換，而不是看起來沒反應
+      this._flash(`$(info) 切換順序只有${SCHEMES[this.schemeId].label}（設定 chineseIme.cycleOrder），沒有其他輸入法可切換`);
+      return;
+    }
     const i = order.indexOf(this.schemeId);
     await this._switchScheme(order[(i + 1) % order.length]);
     this._flash('$(keyboard) ' + this._modeLabel());
   }
 
-  /** 舊版的四段循環（中(注音) → 中(拼音) → 中(倉頡) → 英），保留給自訂快速鍵使用 */
+  /** 舊版的四段循環（中(注音) → 中(拼音) → 中(倉頡) → 英），保留給自訂快速鍵使用（照舊設定，含 ["zhuyin", "off"]） */
   async _cycle() {
-    const order = this._schemeOrder().concat('off');
+    const order = this._configuredSchemes().concat('off');
     const current = this.enabled ? this.schemeId : 'off';
     const next = order[(order.indexOf(current) + 1) % order.length];
     if (next === 'off') await this._disable();
@@ -476,14 +538,19 @@ class ImeController {
     } else {
       await this._apply(s.handle({ kind: 'char', ch: text, lastChar: this._lastChar(editor) }), null);
     }
-    if (!wasComposing && this._composing()) {
-      // 組字不會修改文件，VSCode 會把該分頁視為未編輯（預覽分頁或空白的未命名檔）而在開啟其他檔案時直接關閉；
-      // 比照一般打字，開始組字時固定分頁
-      try {
-        await vscode.commands.executeCommand('workbench.action.keepEditor');
-      } catch (err) {
-        this._log(err);
-      }
+    await this._keepEditorIfStarted(wasComposing);
+  }
+
+  /**
+   * 組字不會修改文件，VSCode 會把該分頁視為未編輯（預覽分頁或空白的未命名檔）而在開啟其他檔案時直接關閉；
+   * 比照一般打字，開始組字時固定分頁
+   */
+  async _keepEditorIfStarted(wasComposing) {
+    if (wasComposing || !this._composing()) return;
+    try {
+      await vscode.commands.executeCommand('workbench.action.keepEditor');
+    } catch (err) {
+      this._log(err);
     }
   }
 
@@ -552,6 +619,13 @@ class ImeController {
     if (s && s.isComposing()) {
       // 數字鍵盤、Ctrl + 符號：依序放進組字區，按 Enter 才送出（沒打完的注音刪除）
       await this._apply(s.insertLiteral(text), null);
+      return;
+    }
+    if (s && this.enabled && !/^[\x00-\x7f]*$/.test(text)) {
+      // 中文模式下 Ctrl + 符號打的中文標點：組字區沒有內容也放進組字區（有底線，按 Enter 才送出）。
+      // 數字鍵盤（ASCII）照常直接輸入；倉頡沒有放符號的組字區，insertLiteral 會直接送出
+      await this._apply(s.insertLiteral(text), null);
+      await this._keepEditorIfStarted(false);
       return;
     }
     await this._insert(text);

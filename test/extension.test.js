@@ -426,8 +426,10 @@ test('extension：數字鍵盤在 `B / `U 特殊輸入期間不中斷輸入，�
 
   await h.typeText('`U4');
   await h.raw('，');
-  assert.equal(h.editor.document.getText(), '一一，');
   assert.equal(h.controller.special.active, false);
+  assert.equal(h.controller.scheme.view().preedit, '，', 'Ctrl 符號放進組字區');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '一一，');
 });
 
 test('extension：展開直式清單時點擊編輯器別處（兩種事件順序皆在原位置送出）', async (t) => {
@@ -628,11 +630,69 @@ test('extension：中文模式數字鍵盤、符號放進組字區，沒打完�
   await h.key('Enter');
   assert.equal(h.editor.document.getText(), '中文3你中5中，文，');
 
-  // 組字區空的時候，數字鍵盤與符號直接輸出
+  // 組字區空的時候：數字鍵盤、Shift 符號直接輸出；Ctrl 符號放進組字區（之後的符號也接在組字區）
   await h.raw('7');
+  await h.typeText('<');
+  assert.equal(h.editor.document.getText(), '中文3你中5中，文，7，');
+  assert.equal(h.controller._composing(), false);
   await h.raw('，');
   await h.typeText('<');
-  assert.equal(h.editor.document.getText(), '中文3你中5中，文，7，，');
+  assert.equal(h.editor.document.getText(), '中文3你中5中，文，7，', 'Ctrl 符號沒有直接送出');
+  assert.equal(h.controller.scheme.view().preedit, '，，');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '中文3你中5中，文，7，，，');
+  assert.equal(h.controller._composing(), false);
+});
+
+test('extension：中文模式下 Ctrl 符號即使組字區是空的也放進組字區（注音、拼音）；倉頡、數字鍵盤照常直接輸出', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+
+  // 注音：放進組字區、Esc 清除
+  await h.commands.get('chineseIme.useZhuyin')();
+  h.commandLog.length = 0;
+  await h.raw('，');
+  assert.equal(h.editor.document.getText(), '');
+  assert.equal(h.controller._composing(), true);
+  assert.equal(h.controller.scheme.view().preedit, '，');
+  assert.ok(h.commandLog.includes('workbench.action.keepEditor'), '開始組字時固定分頁');
+  await h.key('Escape');
+  assert.equal(h.controller._composing(), false);
+  assert.equal(h.editor.document.getText(), '');
+
+  // 接著打中文、Enter 一起送出；Backspace 可以刪掉符號
+  await h.raw('「');
+  await h.typeText('su3');
+  await h.raw('」');
+  assert.equal(h.controller.scheme.view().preedit, '「你」');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '「你」');
+  await h.raw('。');
+  await h.key('Backspace');
+  assert.equal(h.controller._composing(), false);
+  assert.equal(h.editor.document.getText(), '「你」');
+
+  // 數字鍵盤（組字區空的時候）照常直接輸出
+  await h.raw('1');
+  assert.equal(h.editor.document.getText(), '「你」1');
+  assert.equal(h.controller._composing(), false);
+
+  // 拼音：放進組字區，接著打拼音（拼音按空白選字時整個組字區一起送出）
+  await h.commands.get('chineseIme.usePinyin')();
+  await h.raw('，');
+  assert.equal(h.controller._composing(), true);
+  assert.equal(h.editor.document.getText(), '「你」1');
+  await h.typeText('nihao ');
+  assert.equal(h.editor.document.getText(), '「你」1，你好');
+  await h.raw('。');
+  assert.equal(h.controller._composing(), true);
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '「你」1，你好。');
+
+  // 倉頡：沒有放符號的組字區，直接輸出
+  await h.commands.get('chineseIme.useCangjie')();
+  await h.raw('，');
+  assert.equal(h.editor.document.getText(), '「你」1，你好。，');
   assert.equal(h.controller._composing(), false);
 });
 
@@ -708,6 +768,89 @@ test('package.json：按兩下 Ctrl 與 Ctrl+Shift+Space 都能切換輸入法�
   // 與按兩下 Shift（切換中／英）不衝突
   const toggle = pkg.contributes.keybindings.find((k) => k.command === 'chineseIme.toggle');
   assert.equal(toggle.key, 'shift shift');
+  // 按兩下修飾鍵帶 doubleTap 參數（用來排除打字時的誤判），Ctrl+Shift+Space 不帶
+  assert.equal(toggle.args, 'doubleTap');
+  assert.equal(keys.find((k) => k.key === 'ctrl ctrl').args, 'doubleTap');
+  assert.equal(keys.find((k) => k.key === 'ctrl+shift+space').args, undefined);
+});
+
+test('extension：1.1 版的 cycleOrder 舊設定 ["zhuyin","off"]：按兩下 Ctrl 照常切換注音／拼音／倉頡', async (t) => {
+  // 使用者回報：英文模式按兩下 Ctrl 會切到注音，中文模式按兩下 Ctrl 沒反應（1.1 版說明建議的設定只剩注音）
+  const h = createHarness({ config: { cycleOrder: ['zhuyin', 'off'] } });
+  t.after(() => h.dispose());
+  const next = h.commands.get('chineseIme.nextScheme');
+
+  await next();
+  assert.deepEqual([h.controller.enabled, h.controller.schemeId], [true, 'pinyin']);
+  await next();
+  assert.equal(h.controller.schemeId, 'cangjie');
+  await next();
+  assert.equal(h.controller.schemeId, 'zhuyin');
+
+  // 舊版的四段循環指令照舊設定：注音 ↔ 英
+  const cycle = h.commands.get('chineseIme.cycle');
+  await cycle();
+  assert.equal(h.controller.enabled, false);
+  await cycle();
+  assert.deepEqual([h.controller.enabled, h.controller.schemeId], [true, 'zhuyin']);
+});
+
+test('extension：明確設定只用注音 ["zhuyin"]：中文模式按兩下 Ctrl 不切換，但狀態列說明原因', async (t) => {
+  const h = createHarness({ config: { cycleOrder: ['zhuyin'] } });
+  t.after(() => h.dispose());
+  const next = h.commands.get('chineseIme.nextScheme');
+
+  await next(); // 英文模式：開啟中文（注音）
+  assert.deepEqual([h.controller.enabled, h.controller.schemeId], [true, 'zhuyin']);
+  h.statusMessages.length = 0;
+  await next();
+  assert.deepEqual([h.controller.enabled, h.controller.schemeId], [true, 'zhuyin']);
+  assert.ok(h.statusMessages.some((m) => /切換順序只有注音/.test(m)), h.statusMessages.join(' | '));
+});
+
+test('extension：打字中被誤判成按兩下 Shift／Ctrl（經 VNC 時伺服器自動補上的 Shift）不切換', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  const toggle = h.commands.get('chineseIme.toggle');
+  const nextScheme = h.commands.get('chineseIme.nextScheme');
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  // 使用者回報：打「你好啊」（su3cl3 87）時，打完 cl 就被切成英文，結果變成「你387」
+  await h.typeText('su3cl');
+  await toggle('doubleTap');
+  assert.equal(h.controller.enabled, true, '剛打完字就觸發的按兩下 Shift 被忽略');
+  await h.typeText('3');
+  await nextScheme('doubleTap');
+  assert.equal(h.controller.schemeId, 'zhuyin', '剛打完字就觸發的按兩下 Ctrl 被忽略');
+  await h.typeText('87');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '你好啊');
+
+  // 組字按鍵（Backspace 等）也算打字
+  await h.typeText('5j/ ');
+  await h.key('Backspace');
+  await toggle('doubleTap');
+  assert.equal(h.controller.enabled, true);
+  await h.key('Escape');
+
+  // 停一下再按兩下：照常切換
+  await wait(250);
+  await toggle('doubleTap');
+  assert.equal(h.controller.enabled, false);
+  await wait(250);
+  await toggle('doubleTap');
+  await nextScheme('doubleTap');
+  assert.equal(h.controller.enabled, true);
+  assert.equal(h.controller.schemeId, 'pinyin');
+
+  // 從指令面板、狀態列執行（沒有 doubleTap 參數）不受影響
+  await h.typeText('ni');
+  await toggle();
+  assert.equal(h.controller.enabled, false);
+  await toggle();
+  await nextScheme();
+  assert.equal(h.controller.schemeId, 'cangjie');
 });
 
 test('extension：組字中關閉分頁，組字內容捨棄、不寫進已關閉的文件；切換分頁照樣送回原位置', async (t) => {
