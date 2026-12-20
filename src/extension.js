@@ -5,7 +5,8 @@
  *  - 組字內容與候選字以裝飾（decoration）顯示在游標處，不會改動文件
  *  - 組字中才啟用的按鍵（Backspace、Enter、Esc、方向鍵、Tab…）透過 keybinding + context key 處理
  *  - 切換鍵比照微軟注音：按兩下 Shift 切換中／英（VSCode 無法偵測單按 Shift）、
- *    Shift+Space 切換全形／半形（只在中文模式，英文模式照常輸入空白）、Ctrl+Shift+Space 切換注音／拼音／倉頡
+ *    Shift+Space 切換全形／半形（只在中文模式，英文模式照常輸入空白）、
+ *    按兩下 Ctrl（或 Ctrl+Shift+Space）切換注音／拼音／倉頡
  */
 
 const vscode = require('vscode');
@@ -361,7 +362,7 @@ class ImeController {
     this._afterChange();
   }
 
-  /** Ctrl+Shift+Space 的切換順序（設定 chineseIme.cycleOrder，舊設定中的 off 略過） */
+  /** 按兩下 Ctrl／Ctrl+Shift+Space 的切換順序（設定 chineseIme.cycleOrder，舊設定中的 off 略過） */
   _schemeOrder() {
     const raw = cfg().get('cycleOrder');
     const order = [];
@@ -371,7 +372,11 @@ class ImeController {
     return order.length ? order : SCHEME_IDS;
   }
 
-  /** Ctrl+Shift+Space：依序切換注音／拼音／倉頡 */
+  /**
+   * 按兩下 Ctrl 或 Ctrl+Shift+Space：依序切換注音／拼音／倉頡。
+   * 有些 Windows 環境中 Ctrl+Shift+Space 的 Space 在送到 VSCode 前就被攔截（只收到 Ctrl、Shift），
+   * 所以另外提供只用修飾鍵的「按兩下 Ctrl」。
+   */
   async _nextScheme() {
     const order = this._schemeOrder();
     const i = order.indexOf(this.schemeId);
@@ -397,7 +402,7 @@ class ImeController {
     items.push({ label: (this.enabled ? '' : '$(check) ') + '英文', description: '關閉中文輸入法', id: 'off' });
     items.push({ label: (this.fullWidth ? '$(check) ' : '') + '全形', description: 'Shift+Space', id: 'width' });
     const pick = await vscode.window.showQuickPick(items, {
-      placeHolder: '選擇輸入法（按兩下 Shift 切換中／英、Ctrl+Shift+Space 切換輸入法）',
+      placeHolder: '選擇輸入法（按兩下 Shift 切換中／英、按兩下 Ctrl 切換輸入法）',
     });
     if (!pick) return;
     await this.enqueue(async () => {
@@ -895,7 +900,7 @@ class ImeController {
       '中文輸入法：' + this._modeLabel() +
       '\n按兩下 Shift：切換中／英' +
       '\nShift+Space：切換全形／半形（中文模式）' +
-      '\nCtrl+Shift+Space：切換輸入法（' + this._schemeOrder().map((id) => SCHEMES[id].label).join('→') + '）' +
+      '\n按兩下 Ctrl（或 Ctrl+Shift+Space）：切換輸入法（' + this._schemeOrder().map((id) => SCHEMES[id].label).join('→') + '）' +
       '\n點此選擇輸入法';
   }
 

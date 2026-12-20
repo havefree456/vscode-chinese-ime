@@ -700,6 +700,16 @@ test('package.json：受限模式可用；Shift+Space 只在中文模式；程�
   assert.match(kb[snippet].when, /inSnippetMode && hasNextTabstop/);
 });
 
+test('package.json：按兩下 Ctrl 與 Ctrl+Shift+Space 都能切換輸入法（Ctrl+Shift+Space 可能被 Windows 攔截）', () => {
+  const pkg = require('../package.json');
+  const keys = pkg.contributes.keybindings.filter((k) => k.command === 'chineseIme.nextScheme');
+  assert.deepEqual(keys.map((k) => k.key).sort(), ['ctrl ctrl', 'ctrl+shift+space']);
+  for (const k of keys) assert.equal(k.when, 'editorTextFocus');
+  // 與按兩下 Shift（切換中／英）不衝突
+  const toggle = pkg.contributes.keybindings.find((k) => k.command === 'chineseIme.toggle');
+  assert.equal(toggle.key, 'shift shift');
+});
+
 test('extension：組字中關閉分頁，組字內容捨棄、不寫進已關閉的文件；切換分頁照樣送回原位置', async (t) => {
   const h = createHarness({ initialText: 'abc' });
   t.after(() => h.dispose());

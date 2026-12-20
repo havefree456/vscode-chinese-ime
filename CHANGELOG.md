@@ -1,5 +1,13 @@
 # 變更記錄
 
+## 1.4.2
+
+修正：
+
+- **`Ctrl+Shift+Space` 無法切換輸入法**：有些 Windows 環境中，`Space` 在送到 VSCode 之前就被系統攔截，
+  VSCode 只收到 `Ctrl`、`Shift`，快速鍵不會觸發。新增**按兩下 `Ctrl`** 切換注音／拼音／倉頡
+  （只用修飾鍵，與按兩下 `Shift` 切換中／英相同）；`Ctrl+Shift+Space` 保留
+
 ## 1.4.1
 
 修正（在模擬 RHEL 8.8 + VSCode 1.109.5 的環境中依一般使用情況測試找到）：

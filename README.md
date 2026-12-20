@@ -29,13 +29,17 @@ code --install-extension chinese-ime-1.4.0.vsix
 | --- | --- |
 | **快速按兩下 `Shift`** | 切換中／英（切回中文時使用上次的輸入法） |
 | `Shift+Space` | 切換全形／半形（只在中文模式；英文模式照常輸入空白） |
-| `Ctrl+Shift+Space` | 切換輸入法：注音 → 拼音 → 倉頡 |
+| **快速按兩下 `Ctrl`**（或 `Ctrl+Shift+Space`） | 切換輸入法：注音 → 拼音 → 倉頡 |
 | 點狀態列 `⌨ 中·注音` | 直接選擇輸入法、全形 |
 | 數字鍵盤 | 中文模式下輸入數字與 `+ - * / .`（組字中依序放進組字區） |
 
 微軟注音是**單按** `Shift` 切換中／英。VSCode 擴充功能只能使用 VSCode 的快速鍵系統，
 而 VSCode 只支援「快速按兩下」修飾鍵（300 毫秒內），所以改用按兩下 `Shift`。
 打大寫字母時的 `Shift` 不會觸發切換。
+
+有些 Windows 環境中，`Ctrl+Shift+Space` 的 `Space` 在送到 VSCode 之前就被系統攔截，按了沒有反應
+（「開發人員: 切換鍵盤快速鍵疑難排解」的記錄中只看得到 `Ctrl`、`Shift`）。這時請改用**按兩下 `Ctrl`**；
+和按兩下 `Shift` 一樣只用到修飾鍵，經 VNC 連線也能使用。`Ctrl+C` 等組合鍵中的 `Ctrl` 不會觸發切換。
 
 **組字區中的數字、英文、符號（比照微軟注音）**：組字區還有沒送出的中文（有底線）時，
 
@@ -165,7 +169,7 @@ code --install-extension chinese-ime-1.4.0.vsix
 
 | 設定 | 預設 | 說明 |
 | --- | --- | --- |
-| `chineseIme.cycleOrder` | `["zhuyin","pinyin","cangjie"]` | `Ctrl+Shift+Space` 的切換順序。只用注音可設為 `["zhuyin"]` |
+| `chineseIme.cycleOrder` | `["zhuyin","pinyin","cangjie"]` | 按兩下 `Ctrl`（或 `Ctrl+Shift+Space`）的切換順序。只用注音可設為 `["zhuyin"]` |
 | `chineseIme.defaultScheme` | `zhuyin` | 第一次開啟中文輸入時使用的輸入法 |
 | `chineseIme.enableOnStartup` | `false` | 啟動時自動開啟中文輸入 |
 | `chineseIme.fullWidthPunctuation` | `true` | 使用全形標點 |
