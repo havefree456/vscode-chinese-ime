@@ -12,14 +12,17 @@
 
 ## 安裝（離線）
 
-把 `chinese-ime-1.4.0.vsix` 複製到 RHEL 機器上，然後擇一：
+到 [GitHub Releases](https://github.com/havefree456/vscode-chinese-ime/releases/latest) 下載最新版的
+`chinese-ime-<版本>.vsix`（目前為 `chinese-ime-1.5.0.vsix`），複製到 RHEL 機器上，然後擇一：
 
 ```bash
-code --install-extension chinese-ime-1.4.0.vsix
+code --install-extension chinese-ime-1.5.0.vsix
 ```
 
 或在 VSCode 中：擴充功能面板 → 右上角「⋯」→「從 VSIX 安裝…」。
-已安裝舊版時直接安裝新版即可覆蓋升級（選字學習記錄會保留）。
+已安裝舊版時直接安裝新版即可覆蓋升級（選字學習記錄會保留），安裝後請重新載入視窗
+（指令面板「開發人員: 重新載入視窗」／*Developer: Reload Window*）。
+每個 Release 的說明都附有 SHA-256，可以用 `sha256sum chinese-ime-1.5.0.vsix` 核對檔案。
 
 安裝後右下角狀態列會出現 `⌨ 英`。
 
@@ -199,6 +202,7 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
   大寫字母照樣當成注音／拼音／倉頡的按鍵。
 - 微軟注音在英文模式下按 `Shift+Space` 也會切換全形／半形；本擴充功能只在中文模式切換，
   避免打大寫時順手按到 `Shift+Space` 而切成全形。
+
 VSCode 擴充功能 API 的限制：
 
 - 微軟注音**單按** `Shift` 切換中／英；VSCode 只能偵測**快速按兩下** `Shift`。
@@ -228,6 +232,8 @@ VSCode 擴充功能 API 的限制：
 - 組字中關閉分頁時，組字內容直接捨棄（與關閉視窗時一般輸入法的行為相同）；切換到別的分頁則送回原位置。
 - 每次送出的中文是一個獨立的復原步驟，`Ctrl+Z` 一次復原最後送出的一段。
 - 支援受限模式（Restricted Mode）：在不信任的資料夾中開檔案也能使用（本擴充功能不會執行工作區中的任何程式）。
+- 打完字 0.2 秒內的「按兩下 `Shift`／`Ctrl`」不會切換，要切換請停一下再按（避免經 VNC 連線時被誤判，見「切換輸入模式」）。
+- 按兩下 `Ctrl` 在中文模式下沒有切換時，請檢查設定 `chineseIme.cycleOrder` 是否只有一個輸入法（狀態列會提示）。
 
 ## 在 Windows 上使用（同時裝了微軟注音）
 
@@ -238,6 +244,7 @@ VSCode 擴充功能 API 的限制：
   變成英文字母並蓋掉前面的字。中文模式下，本擴充功能偵測到 Windows 輸入法開始組字時，會讓編輯器短暫失去焦點再取回，
   強迫它結束組字（畫面上焦點會在狀態列閃一下）。
 - 微軟注音在中文模式時送來的注音符號，會換回按鍵交給本擴充功能處理，第一次會在狀態列提示。
+- `Ctrl+Shift+Space` 的 `Space` 會在送到 VSCode 之前被攔截（推測是微軟注音），請改用**按兩下 `Ctrl`** 切換注音／拼音／倉頡。
 - 本擴充功能在英文模式時，Windows 的輸入法照常運作，不受影響。
 
 ## 開發
@@ -266,6 +273,7 @@ node tools/build-big5.js    # 產生 data/big5.txt（`B 輸入用的 Big5 對照
 src/extension.js        VSCode 整合（接管 type 指令、裝飾顯示、狀態列、按鍵綁定、候選字清單）
 src/engine.js           載入詞庫、建立輸入法方案
 src/dictionary.js       詞庫查詢、整句轉換（最佳路徑）、關聯詞、選字學習
+src/candidates.js       候選字清單（分頁、展開成表格檢視）
 src/schemes/            注音、拼音、倉頡的組字狀態機（不依賴 vscode，可單獨測試）
 src/special.js          ` 開頭的特殊輸入（全形符號、Unicode、Big5）
 src/punctuation.js      全形標點與全形字元對照
