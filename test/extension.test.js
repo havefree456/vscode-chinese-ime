@@ -853,6 +853,225 @@ test('extension：打字中被誤判成按兩下 Shift／Ctrl（經 VNC 時伺�
   assert.equal(h.controller.schemeId, 'cangjie');
 });
 
+test('package.json：全形標點預設關閉；Ctrl+Shift+9／0 輸出「」；Ctrl+Shift+2～8、Ctrl+Shift+\' 的全形符號可在設定關閉', () => {
+  const pkg = require('../package.json');
+  const props = pkg.contributes.configuration.properties;
+  assert.equal(props['chineseIme.fullWidthPunctuation'].default, false);
+  const find = (key) => pkg.contributes.keybindings.find((k) => k.command === 'chineseIme.typeRaw' && k.key === key);
+  assert.equal(find('ctrl+shift+9').args, '「');
+  assert.equal(find('ctrl+shift+0').args, '」');
+  assert.equal(find('ctrl+shift+9').when, 'editorTextFocus && chineseIme.active');
+
+  assert.equal(props['chineseIme.extraCtrlSymbols'].type, 'boolean');
+  assert.equal(props['chineseIme.extraCtrlSymbols'].default, true);
+  const extra = { 2: '＠', 3: '＃', 4: '＄', 5: '％', 6: '＾', 7: '＆', 8: '＊', "'": '＂' };
+  for (const [k, sym] of Object.entries(extra)) {
+    const b = find('ctrl+shift+' + k);
+    assert.equal(b.args, sym, 'ctrl+shift+' + k);
+    assert.equal(b.when, 'editorTextFocus && chineseIme.active && config.chineseIme.extraCtrlSymbols');
+  }
+});
+
+test('extension：全形標點關閉時，Shift 符號照原樣輸入半形；Ctrl 符號照樣是全形', async (t) => {
+  const h = createHarness({ config: { fullWidthPunctuation: false } });
+  t.after(() => h.dispose());
+
+  await h.commands.get('chineseIme.useZhuyin')();
+  await h.typeText('!@#<>?:"{}()_+');
+  assert.equal(h.editor.document.getText(), '!@#<>?:"{}()_+');
+  assert.equal(h.controller._composing(), false);
+  // 組字中：半形符號放進組字區
+  await h.typeText('su3!');
+  assert.equal(h.controller.scheme.view().preedit, '你!');
+  // Ctrl 符號（keybinding 送來的全形符號）：照樣放進組字區
+  await h.raw('「');
+  await h.typeText('cl3');
+  await h.raw('」');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '!@#<>?:"{}()_+你!「好」');
+
+  // 拼音、倉頡也是半形
+  await h.commands.get('chineseIme.usePinyin')();
+  await h.typeText('nihao, ');
+  await h.commands.get('chineseIme.useCangjie')();
+  await h.typeText('onf.');
+  assert.equal(h.editor.document.getText(), '!@#<>?:"{}()_+你!「好」你好, 你.');
+});
+
+/**
+ * 模擬按著 Shift 打字：先執行 ^chineseIme.shiftLetter（按下按鍵時），再送來系統打出的字（type）。
+ * caps 為 true 時模擬 Caps Lock 開著（系統打出小寫）
+ */
+async function shiftType(h, str, caps = false) {
+  for (const ch of str) {
+    await h.commands.get('chineseIme.shiftLetter')(ch.toLowerCase());
+    await h.commands.get('type')({ text: caps ? ch.toLowerCase() : ch.toUpperCase() });
+  }
+}
+
+test('package.json：Shift+字母輸入英文預設關閉；快捷鍵加 ^ 前綴（不攔截按鍵），只在設定開啟、中文模式時作用', () => {
+  const pkg = require('../package.json');
+  const setting = pkg.contributes.configuration.properties['chineseIme.shiftLetterEnglish'];
+  assert.equal(setting.type, 'boolean');
+  assert.equal(setting.default, false);
+  const W = 'editorTextFocus && config.chineseIme.shiftLetterEnglish';
+  const kb = pkg.contributes.keybindings.filter((k) => /chineseIme\.shiftLetter$/.test(k.command));
+  assert.deepEqual(kb.map((k) => k.key), [...'abcdefghijklmnopqrstuvwxyz'].map((c) => 'shift+' + c));
+  for (const k of kb) {
+    assert.equal(k.command, '^chineseIme.shiftLetter', '^：執行指令但照常打出字母');
+    assert.equal(k.args, k.key.slice(-1));
+    assert.equal(k.when, W);
+  }
+  const caps = pkg.contributes.keybindings.find((k) => k.key === 'capslock');
+  assert.deepEqual([caps.command, caps.when], ['^chineseIme.capsLock', 'config.chineseIme.shiftLetterEnglish'], '在終端機等處按 Caps Lock 也記下');
+  // 組字中 Shift+Backspace 刪組字區（VSCode 預設是 deleteLeft，會刪掉文件裡的字）
+  const sbs = pkg.contributes.keybindings.find((k) => k.key === 'shift+backspace');
+  assert.deepEqual([sbs.command, sbs.args, sbs.when], ['chineseIme.key', 'Backspace', 'editorTextFocus && chineseIme.composing']);
+});
+
+test('extension：Shift+字母輸入英文關閉時（預設），Shift+字母照常打注音', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  await h.commands.get('chineseIme.useZhuyin')();
+  await shiftType(h, 'su');
+  await h.typeText('3');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '你');
+});
+
+test('extension：Shift+字母輸入英文（注音）：平常大寫、Caps Lock 開著時小寫；組字區有內容時放進組字區', async (t) => {
+  const h = createHarness({ config: { shiftLetterEnglish: true } });
+  t.after(() => h.dispose());
+  await h.commands.get('chineseIme.useZhuyin')();
+
+  // 組字區空的時候：直接輸入
+  await shiftType(h, 'VS');
+  assert.equal(h.editor.document.getText(), 'VS');
+  assert.equal(h.controller._composing(), false);
+  // Caps Lock 開著（沒按 Shift 打的字母是大寫）：照常打注音；Shift+字母是小寫英文
+  await h.typeText('SU3');
+  await h.key('Enter');
+  await shiftType(h, 'co', true);
+  assert.equal(h.editor.document.getText(), 'VS你co');
+  // 按 Caps Lock 關掉後，馬上按 Shift+字母就是大寫
+  await h.commands.get('chineseIme.capsLock')();
+  await shiftType(h, 'DE');
+  assert.equal(h.editor.document.getText(), 'VS你coDE');
+  await h.typeText('su3');
+  assert.equal(h.controller.scheme.view().preedit, '你');
+
+  // 組字區有內容：英文放進組字區，接著打中文，Enter 一起送出
+  await shiftType(h, 'OK');
+  await h.typeText('cl3');
+  assert.equal(h.controller.scheme.view().preedit, '你OK好');
+  assert.equal(h.editor.document.getText(), 'VS你coDE');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好');
+
+  // 沒打完的注音：與 Shift 符號相同，刪掉沒打完的注音
+  await h.typeText('su3c');
+  await shiftType(h, 'A');
+  assert.equal(h.controller.scheme.view().preedit, '你A');
+  await h.key('Escape');
+
+  // VSCode 忙碌時合併送來的按鍵：逐字對上記號
+  const mark = h.commands.get('chineseIme.shiftLetter');
+  await mark('h');
+  await mark('i');
+  await h.commands.get('type')({ text: 'HI' });
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好HI');
+
+  // 沒有送來 type 的按鍵留下的記號（例如唯讀的編輯器）：之後對上別的字母時一起丟掉，不影響注音
+  await mark('j');
+  await shiftType(h, 'X');
+  await h.typeText('j');
+  assert.equal(h.controller.scheme.view().preedit, 'ㄨ');
+  await h.key('Escape');
+  // 過期的記號也丟掉
+  await mark('j');
+  const realNow = Date.now;
+  Date.now = () => realNow() + 5000;
+  try {
+    await h.typeText('j');
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(h.controller.scheme.view().preedit, 'ㄨ');
+  await h.key('Escape');
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好HIX');
+
+  // 全形模式：英文轉成全形
+  await h.commands.get('chineseIme.toggleWidth')();
+  await shiftType(h, 'A');
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好HIXＡ');
+  await h.commands.get('chineseIme.toggleWidth')();
+
+  // ` 特殊輸入中：照常當成特殊輸入的碼（`U4e00 → 一）
+  await h.typeText('`');
+  await shiftType(h, 'U');
+  await h.typeText('4e00 ');
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好HIXＡ一');
+
+  // 英文模式：照常輸入（剛切換時 VSCode 還沒更新快捷鍵條件送來的記號也一起用掉）
+  await h.commands.get('chineseIme.toggle')();
+  await shiftType(h, 'Ab');
+  assert.equal(h.editor.document.getText(), 'VS你coDE你OK好HIXＡ一AB');
+  assert.deepEqual(h.controller._shiftMarks, []);
+});
+
+test('extension：經 VNC 連線補上的 Shift（打出的大小寫與 Caps Lock 相同）當成沒按 Shift，照常打注音', async (t) => {
+  const h = createHarness({ config: { shiftLetterEnglish: true } });
+  t.after(() => h.dispose());
+  await h.commands.get('chineseIme.useZhuyin')();
+
+  // 還不知道 Caps Lock 狀態時當成關著：Shift+字母卻打出小寫，表示 Shift 沒有作用（伺服器自動放開了 Shift）
+  await shiftType(h, 'su', true);
+  await h.typeText('3');
+  // Caps Lock 關著（沒按 Shift 的字母是小寫）
+  await shiftType(h, 'cl', true);
+  await h.typeText('3');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '你好');
+  // Caps Lock 開著：Shift+字母卻打出大寫
+  await h.typeText('SU3');
+  await shiftType(h, 'CL');
+  await h.typeText('3');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '你好你好');
+  // 真的按 Shift（Caps Lock 開著時打出小寫）照樣是英文
+  await shiftType(h, 'ok', true);
+  assert.equal(h.editor.document.getText(), '你好你好ok');
+});
+
+test('extension：Shift+字母輸入英文（拼音、倉頡）', async (t) => {
+  const h = createHarness({ config: { shiftLetterEnglish: true } });
+  t.after(() => h.dispose());
+
+  // 拼音：還沒轉換的拼音先轉成中文，英文接在後面
+  await h.commands.get('chineseIme.usePinyin')();
+  await h.typeText('ni');
+  await shiftType(h, 'PC');
+  assert.equal(h.controller.scheme.view().preedit, '你PC');
+  await h.key('Enter');
+  assert.equal(h.editor.document.getText(), '你PC');
+
+  // 倉頡：先送出反白的字，英文直接輸入
+  await h.commands.get('chineseIme.useCangjie')();
+  await h.typeText('onf');
+  await shiftType(h, 'A');
+  assert.equal(h.editor.document.getText(), '你PC你A');
+  assert.equal(h.controller._composing(), false);
+});
+
+test('extension：組字區空的時候直接輸入的 Shift+字母也算打字，之後馬上觸發的按兩下 Shift 視為誤判', async (t) => {
+  const h = createHarness({ config: { shiftLetterEnglish: true } });
+  t.after(() => h.dispose());
+  await h.commands.get('chineseIme.useZhuyin')();
+  await shiftType(h, 'AB');
+  await h.commands.get('chineseIme.toggle')('doubleTap');
+  assert.equal(h.controller.enabled, true);
+});
+
 test('extension：組字中關閉分頁，組字內容捨棄、不寫進已關閉的文件；切換分頁照樣送回原位置', async (t) => {
   const h = createHarness({ initialText: 'abc' });
   t.after(() => h.dispose());

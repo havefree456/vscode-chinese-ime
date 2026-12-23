@@ -7,6 +7,7 @@
  *  - 切換鍵比照微軟注音：按兩下 Shift 切換中／英（VSCode 無法偵測單按 Shift）、
  *    Shift+Space 切換全形／半形（只在中文模式，英文模式照常輸入空白）、
  *    按兩下 Ctrl（或 Ctrl+Shift+Space）切換注音／拼音／倉頡
+ *  - 設定 shiftLetterEnglish 開啟時，中文模式下 Shift+字母輸入英文（參考微軟注音；大小寫照系統打出的字）
  */
 
 const vscode = require('vscode');
@@ -73,6 +74,10 @@ const ENGLISH_COMMIT_KEYS = new Set(['Up', 'Down', 'PageUp', 'PageDown']);
 // 真正按兩下修飾鍵：放開最後一個字、按下放開再按下放開修飾鍵，一般要 250 毫秒以上
 const DOUBLE_TAP_GUARD_MS = 200;
 
+// Shift+字母的記號多久內有效（毫秒）。記號在按下按鍵時送到，那個按鍵打出的字（type）緊接著送到；
+// 沒有送來 type 的按鍵（例如在唯讀的編輯器中）留下的記號，過期後丟掉
+const SHIFT_MARK_TTL_MS = 1000;
+
 function cfg() {
   return vscode.workspace.getConfiguration('chineseIme');
 }
@@ -81,9 +86,10 @@ function readOptions(target) {
   const c = cfg();
   const o = target || {};
   o.pageSize = Math.min(9, Math.max(3, c.get('candidatesPerPage', 9) | 0));
-  o.fullWidth = c.get('fullWidthPunctuation', true);
+  o.fullWidth = c.get('fullWidthPunctuation', false);
   o.maxSyllables = Math.min(60, Math.max(4, c.get('zhuyin.maxComposingLength', 20) | 0));
   o.associated = c.get('associatedPhrases', false);
+  o.shiftEnglish = c.get('shiftLetterEnglish', false);
   const display = c.get('candidateDisplay', 'both');
   o.inline = display !== 'statusBar';
   o.statusBar = display !== 'inline';
@@ -149,6 +155,8 @@ class ImeController {
     this.picker = null;
     this._selfEditTimers = new Set();
     this._lastKeyAt = 0;
+    this._shiftMarks = []; // [{key, at}]：按著 Shift 按下的字母鍵，等打出的字（type）送到時對上
+    this._capsOn = null; // Caps Lock 是否開著（由沒按 Shift 打的字母大小寫得知；還不知道時為 null）
     this._blurring = false;
     this.output = vscode.window.createOutputChannel('中文輸入法');
 
@@ -187,6 +195,14 @@ class ImeController {
     reg('chineseIme.typeRaw', (text) => {
       this._noteKey();
       return this.enqueue(() => this._onRaw(String(text)));
+    });
+    // Shift+字母（設定開啟時）：keybinding 的指令加 ^ 前綴，VSCode 執行指令但不攔截按鍵，
+    // 字母照常由系統打出（Caps Lock 開著時是小寫）、經 type 送來。這裡只記下「這個字母是按著 Shift 打的」。
+    // 英文模式也記（只用來得知 Caps Lock 狀態），切換中／英的瞬間才不會漏掉
+    reg('chineseIme.shiftLetter', (key) => this._markShift(key));
+    // 按 Caps Lock（同樣不攔截）：切換記下的 Caps Lock 狀態，剛切換後馬上打的 Shift+字母才判斷得對
+    reg('chineseIme.capsLock', () => {
+      if (this._capsOn !== null) this._capsOn = !this._capsOn;
     });
 
     this.disposables.push(
@@ -269,6 +285,48 @@ class ImeController {
     return true;
   }
 
+  /** 記下按著 Shift 按下的字母鍵（keybinding 在按下按鍵時執行，比打出字母的 type 先送到） */
+  _markShift(key) {
+    const k = String(key || '').toLowerCase();
+    if (/^[a-z]$/.test(k)) this._shiftMarks.push({ key: k, at: Date.now() });
+  }
+
+  /**
+   * type 送來的文字中，哪些字母是按著 Shift 打的：回傳與文字逐字對應的 true／false，都不是時回傳 null。
+   * 記號與 type 依按鍵順序送到（VSCode 忙碌時可能把幾個按鍵合併成一次 type）；
+   * 對上的記號連同前面沒對上的（沒有送來 type 的按鍵留下的）一起移除。
+   *
+   * 真的按著 Shift 打出的字母，大小寫與 Caps Lock 相反（平常大寫、Caps Lock 開著時小寫）。
+   * 有記號但大小寫與 Caps Lock 相同，表示 Shift 沒有作用在這個字母上：經 VNC 連線時，連線路徑在按鍵前後
+   * 補上 Shift（使用者沒按），VSCode 看到 Shift+字母，伺服器卻自動放開 Shift 打出小寫。這種情況當成沒按 Shift。
+   */
+  _takeShiftMarks(text) {
+    if (!this.options.shiftEnglish || typeof text !== 'string') {
+      this._shiftMarks = [];
+      return null;
+    }
+    const now = Date.now();
+    let marks = this._shiftMarks.filter((m) => now - m.at < SHIFT_MARK_TTL_MS);
+    const flags = [];
+    for (const ch of text) {
+      let shifted = false;
+      if (/^[a-zA-Z]$/.test(ch)) {
+        const upper = ch !== ch.toLowerCase();
+        const i = marks.findIndex((m) => m.key === ch.toLowerCase());
+        if (i < 0) {
+          this._capsOn = upper; // 沒按 Shift 的字母：大小寫就是 Caps Lock 的狀態
+        } else {
+          marks = marks.slice(i + 1);
+          shifted = upper !== (this._capsOn === true);
+          if (!shifted && this.enabled) this._log(`Shift+${ch.toLowerCase()} 打出的大小寫與 Caps Lock 相同，視為連線路徑補上的 Shift，當成沒按 Shift`);
+        }
+      }
+      flags.push(shifted);
+    }
+    this._shiftMarks = marks;
+    return flags.includes(true) ? flags : null;
+  }
+
   // ---------------------------------------------------------------------------
   // 開關與切換
   // ---------------------------------------------------------------------------
@@ -292,7 +350,9 @@ class ImeController {
     try {
       this.typeOverride = vscode.commands.registerCommand('type', (args) => {
         this._noteKey();
-        return this.enqueue(() => this._onType(args));
+        // 記號要在收到 type 時馬上對（排進佇列後，之後按鍵的記號可能已經送到）
+        const shifted = this._takeShiftMarks(args && args.text);
+        return this.enqueue(() => this._onType(args, shifted));
       });
     } catch (err) {
       // 另一個擴充功能（例如 Vim 模擬器）已經接管了 type
@@ -485,7 +545,8 @@ class ImeController {
   // ---------------------------------------------------------------------------
   // 按鍵處理
   // ---------------------------------------------------------------------------
-  async _onType(args) {
+  /** @param {boolean[]|null} [shifted] 每個字是否按著 Shift 打的字母（見 _takeShiftMarks） */
+  async _onType(args, shifted = null) {
     const text = args && typeof args.text === 'string' ? args.text : '';
     const editor = vscode.window.activeTextEditor;
     if (!editor) return vscode.commands.executeCommand('default:type', args);
@@ -515,7 +576,8 @@ class ImeController {
     }
     if ([...text].length !== 1 && keys !== null) {
       // VSCode 忙碌時可能把連續的按鍵合併成一次 type 送來，逐字交給輸入法處理
-      for (const ch of text) await this._onType({ text: ch });
+      const chars = [...text];
+      for (let i = 0; i < chars.length; i++) await this._onType({ text: chars[i] }, shifted && [shifted[i]]);
       return;
     }
     if ([...text].length !== 1) {
@@ -525,6 +587,11 @@ class ImeController {
       await vscode.commands.executeCommand('default:type', args);
       this._afterChange();
       return;
+    }
+    if (shifted && shifted[0] && this.options.shiftEnglish) {
+      // Shift+字母（設定開啟）：參考微軟注音輸入英文，大小寫照系統打出的字（平常大寫，Caps Lock 開著時小寫）。
+      // 與 Shift 符號相同：組字區有內容時放進組字區，否則直接輸入
+      return this._onRaw(text);
     }
 
     const wasComposing = this._composing();
@@ -975,6 +1042,7 @@ class ImeController {
       '\n按兩下 Shift：切換中／英' +
       '\nShift+Space：切換全形／半形（中文模式）' +
       '\n按兩下 Ctrl（或 Ctrl+Shift+Space）：切換輸入法（' + this._schemeOrder().map((id) => SCHEMES[id].label).join('→') + '）' +
+      (this.options.shiftEnglish ? '\nShift+字母：輸入英文（Caps Lock 開著時為小寫）' : '') +
       '\n點此選擇輸入法';
   }
 

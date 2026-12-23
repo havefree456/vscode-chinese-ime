@@ -1,5 +1,27 @@
 # 變更記錄
 
+## 1.6.0
+
+新增：
+
+- **按住 `Shift` 打英文**（設定 `chineseIme.shiftLetterEnglish`，預設關閉）：參考微軟注音，中文模式下按住 `Shift` 打字母輸入英文，
+  平常是大寫、Caps Lock 開著時是小寫；沒按 `Shift` 時照常打注音／拼音／倉頡（Caps Lock 開著也一樣）。
+  組字區有內容時英文放進組字區，按 `Enter` 一起送出；英文模式不受影響。
+  經 VNC 連線時，連線路徑自動補上的 `Shift` 沒有作用在字母上（打出的大小寫與 Caps Lock 相同），不算按了 `Shift`
+- **更多 `Ctrl`+符號的全形輸出**：`Ctrl+Shift+2`～`8`、`Ctrl+Shift+'` 輸出 ＠＃＄％＾＆＊＂，與其他 `Ctrl`+符號相同放進組字區。
+  這些按鍵在編輯器中沒有 VSCode 預設的功能；不需要時可用設定 `chineseIme.extraCtrlSymbols` 關閉
+
+變更：
+
+- **`chineseIme.fullWidthPunctuation` 預設改為關閉**：中文模式下不按 `Ctrl` 的符號（`!@#$%^&*()_+{}":<>?` 等）照原樣輸入半形，
+  按 `Ctrl` 打的符號仍是全形（與微軟注音的半形標點設定相同）。想恢復 `Shift+,` → ，、`Shift+1` → ！ 的全形標點，請開啟這個設定
+- **`Ctrl+Shift+9`、`Ctrl+Shift+0` 改為輸出「 」**（原本是（ ））
+
+修正：
+
+- **組字中按 `Shift+Backspace` 刪掉文件裡的字**（VSCode 預設是「向左刪除」），組字區卻沒變。
+  現在和 `Backspace` 一樣刪除組字區的內容
+
 ## 1.5.0
 
 變更：

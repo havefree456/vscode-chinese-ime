@@ -13,16 +13,16 @@
 ## 安裝（離線）
 
 到 [GitHub Releases](https://github.com/havefree456/vscode-chinese-ime/releases/latest) 下載最新版的
-`chinese-ime-<版本>.vsix`（目前為 `chinese-ime-1.5.0.vsix`），複製到 RHEL 機器上，然後擇一：
+`chinese-ime-<版本>.vsix`（目前為 `chinese-ime-1.6.0.vsix`），複製到 RHEL 機器上，然後擇一：
 
 ```bash
-code --install-extension chinese-ime-1.5.0.vsix
+code --install-extension chinese-ime-1.6.0.vsix
 ```
 
 或在 VSCode 中：擴充功能面板 → 右上角「⋯」→「從 VSIX 安裝…」。
 已安裝舊版時直接安裝新版即可覆蓋升級（選字學習記錄會保留），安裝後請重新載入視窗
 （指令面板「開發人員: 重新載入視窗」／*Developer: Reload Window*）。
-每個 Release 的說明都附有 SHA-256，可以用 `sha256sum chinese-ime-1.5.0.vsix` 核對檔案。
+每個 Release 的說明都附有 SHA-256，可以用 `sha256sum chinese-ime-1.6.0.vsix` 核對檔案。
 
 安裝後右下角狀態列會出現 `⌨ 英`。
 
@@ -66,8 +66,28 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 全形模式下英數字與符號會輸出全形字元（例如 `ab1` → ａｂ１）。
 `Shift+Space` 只在中文模式切換全形／半形，英文模式下打大寫時順手按到 `Shift+Space` 不會切成全形。
 切換到英文時全形模式會保留（狀態列顯示 `英·全形`），要切回半形請在中文模式按 `Shift+Space`，或點狀態列選擇。
-**中文模式只輸入中文**：不論 Caps Lock 有沒有開、有沒有按 `Shift`，字母鍵一律當成注音／拼音／倉頡的按鍵，不會打出英文字母。要打英文請先按兩下 `Shift` 切換成英文。
+**中文模式預設只輸入中文**：不論 Caps Lock 有沒有開、有沒有按 `Shift`，字母鍵一律當成注音／拼音／倉頡的按鍵，不會打出英文字母。要打英文請先按兩下 `Shift` 切換成英文，
+或開啟下面的「按住 `Shift` 打英文」。
 指令面板（`Ctrl+Shift+P`）輸入「中文輸入法」可看到所有指令。
+
+### 按住 `Shift` 打英文（參考微軟注音，預設關閉）
+
+在設定開啟 `chineseIme.shiftLetterEnglish` 後，中文模式下不用切換就能夾雜英文：
+
+| 中文模式 | Caps Lock 關 | Caps Lock 開 |
+| --- | --- | --- |
+| 字母鍵 | 注音／拼音／倉頡 | 注音／拼音／倉頡 |
+| 按住 `Shift` + 字母鍵 | 大寫英文 | 小寫英文 |
+
+- 組字區有內容時，英文依序放進組字區，按 `Enter` 一起送出（例如 `su3` + `Shift+O` `Shift+K` + `cl3` → 你OK好）；
+  組字區空的時候直接輸入。拼音會先把還沒轉換的拼音轉成中文；倉頡先送出選好的字。
+- 英文模式不受影響，`Shift`+字母照常是大寫。
+- `Shift+Space` 仍是切換全形／半形：按著 `Shift` 打英文時，要打空白請先放開 `Shift`。
+- 經 VNC 連線時，連線路徑可能在按鍵前後自動補上 `Shift`（使用者沒按）。這種 `Shift` 沒有作用在字母上，
+  打出的大小寫與 Caps Lock 相同，所以不算按了 `Shift`，照常打注音（「輸出」面板的「中文輸入法」會記錄）。
+- Caps Lock 的狀態由沒按 `Shift` 打的字母得知（中文模式下就是平常打的注音、拼音、倉頡碼），在 VSCode 視窗中按 Caps Lock 鍵也會記下。
+  在其他程式中切換了 Caps Lock，回到 VSCode 後馬上按住 `Shift` 打的英文會被當成注音鍵，
+  直到打出一個沒按 `Shift` 的字母為止（之後就會正確）。
 
 ## 符號輸入（三種輸入法通用，比照微軟注音）
 
@@ -78,11 +98,15 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 | `Ctrl+.` | 。 |
 | `Ctrl+;` | ； |
 | `Ctrl+Shift+/` `Ctrl+Shift+;` `Ctrl+Shift+1` | ？ ： ！ |
-| `Ctrl+Shift+9` `Ctrl+Shift+0` | （ ） |
-| `Shift+/` `Shift+;` `Shift+1` | ？ ： ！ |
+| `Ctrl+Shift+9` `Ctrl+Shift+0` | 「 」 |
+| `Ctrl+Shift+2`～`8`、`Ctrl+Shift+'` | ＠ ＃ ＄ ％ ＾ ＆ ＊ ＂（可用設定 `chineseIme.extraCtrlSymbols` 關閉） |
+| `Shift+/` `Shift+;` `Shift+1` | 預設照原樣輸入半形 ? : !；開啟 `chineseIme.fullWidthPunctuation` 時為 ？ ： ！ |
 | `` ` `` + 符號鍵 | 對應的全形符號（例如 `` `, `` → ，、`` `? `` → ？） |
 | `` ` `` + `U` + Unicode 碼 + 空白鍵 | 該字元（例如 `` `U4e00 `` 空白 → 一） |
 | `` ` `` + `B` + Big5 碼 | 該字元（例如 `` `BA440 `` → 一） |
+
+**不按 `Ctrl` 的符號預設是半形**（`!@#$%^&*()_+{}":<>?` 都照原樣輸入），按 `Ctrl` 打的符號是全形。
+想讓 `Shift`+符號也打出全形標點（例如 `Shift+,` → ，），請開啟設定 `chineseIme.fullWidthPunctuation`（1.5 版以前的預設）。
 
 組字中按下時，符號依序放進組字區（沒打完的注音刪除），按 `Enter` 才送出；組字區空的時候直接輸入。
 
@@ -117,7 +141,7 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 | `Esc` | 清除整個組字區 |
 | `Tab` | 先送出組字內容，再插入 Tab（在程式碼片段的欄位中則跳到下一個欄位） |
 | 數字鍵盤、標點符號 | 依序放進組字區的游標處（沒打完的注音刪除），`Enter` 才送出 |
-| 大寫字母（Caps Lock 或 `Shift`） | 與小寫相同，照樣當成注音鍵 |
+| 大寫字母（Caps Lock 或 `Shift`） | 與小寫相同，照樣當成注音鍵（開啟 `chineseIme.shiftLetterEnglish` 時 `Shift`+字母輸入英文） |
 
 候選字是**游標後面那個字**（游標在最後時為最後一個字）；選字後游標會移到下一個字，方便連續修改。
 
@@ -154,7 +178,7 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 | `Enter` | 送出轉換後的中文 |
 | 組不成拼音的字母（例如以 `i` `u` `v` 開頭） | 不接受，狀態列會提示 |
 | `Esc` | 取消 |
-| `, . ? ! : ; [ ]` 等 | 全形標點（數字後面的 `.` `,` 保持半形，例如 3.14） |
+| `, . ? ! : ; [ ]` 等 | 預設照原樣輸入；開啟 `chineseIme.fullWidthPunctuation` 時為全形標點（數字後面的 `.` `,` 保持半形，例如 3.14） |
 
 範例：`woxiangyaoyigezhongwenshurufa` + 空白 → 我想要一個中文輸入法。
 
@@ -185,7 +209,9 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 | `chineseIme.cycleOrder` | `["zhuyin","pinyin","cangjie"]` | 按兩下 `Ctrl`（或 `Ctrl+Shift+Space`）的切換順序。只用注音可設為 `["zhuyin"]`。1.1–1.2 版含 `off` 的舊設定（例如 `["zhuyin","off"]`）只剩一個輸入法時改用全部的輸入法 |
 | `chineseIme.defaultScheme` | `zhuyin` | 第一次開啟中文輸入時使用的輸入法 |
 | `chineseIme.enableOnStartup` | `false` | 啟動時自動開啟中文輸入 |
-| `chineseIme.fullWidthPunctuation` | `true` | 使用全形標點 |
+| `chineseIme.extraCtrlSymbols` | `true` | 中文模式下 `Ctrl+Shift+2`～`8`、`Ctrl+Shift+'` 輸出全形符號 ＠＃＄％＾＆＊＂（這些按鍵在編輯器中沒有 VSCode 預設的功能） |
+| `chineseIme.fullWidthPunctuation` | `false` | 不按 `Ctrl` 的標點也轉成全形（`Shift+,` → ，、`Shift+1` → ！）。關閉時照原樣輸入半形；`Ctrl`+符號不論這個設定都是全形 |
+| `chineseIme.shiftLetterEnglish` | `false` | 中文模式下按住 `Shift` 打字母輸入英文（平常大寫，Caps Lock 開著時小寫），見「按住 `Shift` 打英文」 |
 | `chineseIme.candidatesPerPage` | `9` | 每頁候選字數 |
 | `chineseIme.candidateDisplay` | `both` | 候選字顯示位置：`both` 游標旁＋狀態列、`inline`、`statusBar` |
 | `chineseIme.learning` | `true` | 記住選過的字詞 |
@@ -198,8 +224,9 @@ VSCode 是在「放開」按鍵時判斷按兩下修飾鍵，兩次放開 `Shift
 
 ## 與微軟注音的差異
 
-- 依一般使用經驗，微軟注音在 Caps Lock 開著或按 `Shift`+字母時會打出英文大寫；本擴充功能依需求改為**中文模式只輸入中文**，
-  大寫字母照樣當成注音／拼音／倉頡的按鍵。
+- 微軟注音在中文模式下按 `Shift`+字母會打出英文大寫（依網路上使用者的說法，微軟官方文件沒有說明 `Shift`+字母與 Caps Lock 的行為）。
+  本擴充功能預設**中文模式只輸入中文**，`Shift`+字母照樣當成注音／拼音／倉頡的按鍵；開啟設定 `chineseIme.shiftLetterEnglish` 後
+  `Shift`+字母輸入英文。Caps Lock 開著時打小寫、沒按 `Shift` 照常打中文，是依需求設計的規則。
 - 微軟注音在英文模式下按 `Shift+Space` 也會切換全形／半形；本擴充功能只在中文模式切換，
   避免打大寫時順手按到 `Shift+Space` 而切成全形。
 
