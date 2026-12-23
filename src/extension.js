@@ -89,7 +89,7 @@ function readOptions(target) {
   o.fullWidth = c.get('fullWidthPunctuation', false);
   o.maxSyllables = Math.min(60, Math.max(4, c.get('zhuyin.maxComposingLength', 20) | 0));
   o.associated = c.get('associatedPhrases', false);
-  o.shiftEnglish = c.get('shiftLetterEnglish', false);
+  o.shiftEnglish = c.get('shiftLetterEnglish', true);
   const display = c.get('candidateDisplay', 'both');
   o.inline = display !== 'statusBar';
   o.statusBar = display !== 'inline';

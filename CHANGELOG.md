@@ -4,7 +4,7 @@
 
 新增：
 
-- **按住 `Shift` 打英文**（設定 `chineseIme.shiftLetterEnglish`，預設關閉）：參考微軟注音，中文模式下按住 `Shift` 打字母輸入英文，
+- **按住 `Shift` 打英文**（設定 `chineseIme.shiftLetterEnglish`，預設開啟；關閉後 `Shift`+字母和以前一樣當成注音／拼音／倉頡的按鍵）：參考微軟注音，中文模式下按住 `Shift` 打字母輸入英文，
   平常是大寫、Caps Lock 開著時是小寫；沒按 `Shift` 時照常打注音／拼音／倉頡（Caps Lock 開著也一樣）。
   組字區有內容時英文放進組字區，按 `Enter` 一起送出；英文模式不受影響。
   經 VNC 連線時，連線路徑自動補上的 `Shift` 沒有作用在字母上（打出的大小寫與 Caps Lock 相同），不算按了 `Shift`

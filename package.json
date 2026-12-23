@@ -662,8 +662,8 @@
         },
         "chineseIme.shiftLetterEnglish": {
           "type": "boolean",
-          "default": false,
-          "markdownDescription": "中文模式下按住 `Shift` 打字母輸入英文（參考微軟注音）：平常是大寫，`Caps Lock` 開著時是小寫；沒按 `Shift` 時照常打中文。組字區有內容時英文放進組字區，按 `Enter` 一起送出。關閉時 `Shift`+字母照常打注音／拼音／倉頡。"
+          "default": true,
+          "markdownDescription": "中文模式下按住 `Shift` 打字母輸入英文（參考微軟注音）：平常是大寫，`Caps Lock` 開著時是小寫；沒按 `Shift` 時照常打中文。組字區有內容時英文放進組字區，按 `Enter` 一起送出。關閉時 `Shift`+字母也當成注音／拼音／倉頡的按鍵（1.6 版以前的預設）。"
         },
         "chineseIme.candidatesPerPage": {
           "type": "integer",

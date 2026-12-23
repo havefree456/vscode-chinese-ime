@@ -909,11 +909,11 @@ async function shiftType(h, str, caps = false) {
   }
 }
 
-test('package.json：Shift+字母輸入英文預設關閉；快捷鍵加 ^ 前綴（不攔截按鍵），只在設定開啟、中文模式時作用', () => {
+test('package.json：Shift+字母輸入英文預設開啟；快捷鍵加 ^ 前綴（不攔截按鍵），設定關閉時不作用', () => {
   const pkg = require('../package.json');
   const setting = pkg.contributes.configuration.properties['chineseIme.shiftLetterEnglish'];
   assert.equal(setting.type, 'boolean');
-  assert.equal(setting.default, false);
+  assert.equal(setting.default, true);
   const W = 'editorTextFocus && config.chineseIme.shiftLetterEnglish';
   const kb = pkg.contributes.keybindings.filter((k) => /chineseIme\.shiftLetter$/.test(k.command));
   assert.deepEqual(kb.map((k) => k.key), [...'abcdefghijklmnopqrstuvwxyz'].map((c) => 'shift+' + c));
@@ -929,8 +929,15 @@ test('package.json：Shift+字母輸入英文預設關閉；快捷鍵加 ^ 前�
   assert.deepEqual([sbs.command, sbs.args, sbs.when], ['chineseIme.key', 'Backspace', 'editorTextFocus && chineseIme.composing']);
 });
 
-test('extension：Shift+字母輸入英文關閉時（預設），Shift+字母照常打注音', async (t) => {
-  const h = createHarness();
+test('extension：Shift+字母輸入英文預設開啟；關閉時 Shift+字母照常打注音', async (t) => {
+  // 沒有設定時（預設）：Shift+字母是英文
+  const d = createHarness();
+  await d.commands.get('chineseIme.useZhuyin')();
+  await shiftType(d, 'OK');
+  assert.equal(d.editor.document.getText(), 'OK');
+  d.dispose();
+
+  const h = createHarness({ config: { shiftLetterEnglish: false } });
   t.after(() => h.dispose());
   await h.commands.get('chineseIme.useZhuyin')();
   await shiftType(h, 'su');
